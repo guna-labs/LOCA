@@ -143,8 +143,8 @@ def test_literal_typing_escapes_special_sendkeys_characters(tmp_path: Path):
     assert res.ok is True and res.verified == "verified"
     assert be.values[1] == payload
     assert len(be.real_inputs_sent) == 1
-    assert be.real_inputs_sent[0]["kind"] == "send_keys_literal"
-    assert be.real_inputs_sent[0]["escaped"] == escaped
+    assert be.real_inputs_sent[0]["kind"] == "unicode_text"
+    assert be.real_inputs_sent[0]["literal"] == payload
 
 
 def test_readiness_wait_and_failure_diagnostics(tmp_path: Path):

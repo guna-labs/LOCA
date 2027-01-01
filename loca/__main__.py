@@ -383,7 +383,58 @@ def run_gui_demo(
         _fh, fp, _ft, fb = be.get_foreground_info()
         emit(f"Foreground after demo: {fp} (blocked={fb})")
 
+    emit("Notepad text is unsaved and can be discarded.")
     return 0 if (type_res.ok and key_res.ok and type_res.verified != "failed" and key_res.verified != "failed") else 1
+
+
+def run_gui_dump_control(
+    app_query: str,
+    config: Settings,
+    *,
+    backend: Any | None = None,
+    consent_store: Any | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+) -> int:
+    """Read-only diagnostics listing UIA control metadata and pattern names (never text values)."""
+    import threading
+    from loca.agents.gui_backend import GuiBackend
+    from loca.utils.consent import ConsentStore, SCREEN_CONSENT_TEXT
+
+    emit = output_fn or print
+    store = consent_store if consent_store is not None else ConsentStore()
+    if not config.brain.screen_control_enabled:
+        emit("Screen reading is off. Turn on screen_control_enabled in settings.")
+        return 1
+    if not store.has_screen_consent():
+        emit(SCREEN_CONSENT_TEXT)
+        reader = input_fn or input
+        box: list[str] = []
+        errs: list[BaseException] = []
+
+        def _r() -> None:
+            try:
+                box.append(reader("confirm (yes/no)> "))
+            except BaseException as exc:
+                errs.append(exc)
+
+        th = threading.Thread(target=_r, name="ScreenConsentInput", daemon=True)
+        th.start()
+        th.join(timeout=30.0)
+        if th.is_alive() or errs or not box or str(box[0] or "").strip().lower() != "yes":
+            emit("Screen reading consent not granted. Nothing was read.")
+            return 1
+        store.grant_screen_consent()
+        emit("Screen reading consent granted.")
+
+    be = backend if backend is not None else GuiBackend(
+        title_apps=config.brain.screen_title_apps,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    ok, lines = be.dump_app_controls(app_query)
+    for ln in lines[:40]:
+        emit(ln)
+    return 0 if ok else 1
 
 
 def run_gui_dump_menu(
@@ -523,6 +574,12 @@ def main(lock_path: Any | None = None) -> int:
         metavar="FOLDER",
         help="Developer desktop check: open FOLDER's parent in Explorer, right-click it, list menu items with gate decisions, press Esc.",
     )
+    parser.add_argument(
+        "--gui-dump-control",
+        default=None,
+        metavar="APP",
+        help="Read-only diagnostics: list control metadata and supported patterns for APP (never prints text values).",
+    )
     args = parser.parse_args()
 
     instance_lock: SingleInstanceLock | None = None
@@ -556,6 +613,7 @@ def main(lock_path: Any | None = None) -> int:
             or args.screen_dump is not None
             or args.gui_demo
             or args.gui_dump_menu is not None
+            or args.gui_dump_control is not None
         ):
             banner = [
                 "=" * 50,
@@ -671,9 +729,11 @@ def main(lock_path: Any | None = None) -> int:
                 print(f"Saved screen dump to {out_path}")
             return 0
 
-        if args.gui_demo or args.gui_dump_menu is not None:
+        if args.gui_demo or args.gui_dump_menu is not None or args.gui_dump_control is not None:
             if args.gui_demo:
                 return run_gui_demo(config)
+            if args.gui_dump_control is not None:
+                return run_gui_dump_control(args.gui_dump_control, config)
             return run_gui_dump_menu(args.gui_dump_menu, config)
 
         instance_lock = SingleInstanceLock(lock_path=lock_path)

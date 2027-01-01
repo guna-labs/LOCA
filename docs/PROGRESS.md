@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 64
 - Declared count: 60
-- Current snapshot ID: 16T
-- Current phase: Prompt 16T (foreground guard, literal typing, honest verification)
+- Current snapshot ID: 16U
+- Current phase: Prompt 16U (real key events, literal text input, rectangle only for mouse, control diagnostics)
 
 ## Prompt Roadmap
 
@@ -56,6 +56,7 @@
 | 16R | GUI consent prompt for CLI commands | Done | 2027-01-01 | Added `ensure_gui_consent_cli()` in `loca/__main__.py` with 30s daemon-thread timeout (no `msvcrt`) so `--gui-demo` and `--gui-dump-menu` grant consent interactively and continue (`64` tools / `60` declared unchanged) |
 | 16S | Fix GUI demo and menu dump against real classes | Done | 2027-01-01 | Extracted `run_gui_demo()` / `run_gui_dump_menu()` in `loca/__main__.py`, replaced broken `app_agent.open_app()` with `AppAgent.tools()` `open_app` handler + 5s window poll, added real-class contract tests (`64` tools / `60` declared unchanged) |
 | 16T | Foreground guard, literal typing, honest GUI verification | Done | 2027-01-01 | Added `ensure_foreground()`, `verify_point_in_target_window()`, `wait_control_ready()`, `escape_sendkeys_literal()`, `TextPattern` `ctrl+a` verification, and `PASS`/`FAIL`/`UNVERIFIED` demo output (`64` tools / `60` declared unchanged) |
+| 16U | Real key events, literal text input, control diagnostics | Done | 2027-01-01 | Replaced `SendKeys` shorthand with `PressKey`/`ReleaseKey` VK events + `SendInput` `KEYEVENTF_UNICODE` literal typing, scoped rectangles to mouse actions, added live UIA re-resolution and `--gui-dump-control` (`64` tools / `60` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

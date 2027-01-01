@@ -244,10 +244,10 @@ class GuiActionExecutor:
         before = self._read_state_safe(action.control_id)
         wins_before = self._snapshot_allowed_titles()
 
-        # Determine real input banner
-        force_mouse = self.gui_input_mode == "mouse" or action.kind in ("double_click", "right_click", "hover", "type_text", "press_key", "scroll")
+        # Determine real input banner (type_text in auto mode uses ValuePattern or focus+unicode text, no mouse click)
+        force_mouse = self.gui_input_mode == "mouse" or action.kind in ("double_click", "right_click", "hover", "scroll")
         used_real_input = False
-        if force_mouse and not self._real_input_banner_shown:
+        if (force_mouse or action.kind == "press_key") and not self._real_input_banner_shown:
             self._real_input_banner_shown = True
             self._emit(REAL_INPUT_BANNER)
 
@@ -285,6 +285,9 @@ class GuiActionExecutor:
                 ok = False
                 verified_status = "failed"
                 verify_note = " (verification failed: control value length did not change)"
+            else:
+                verified_status = "unverified"
+                verify_note = " (no read-back pattern available)"
         elif ok and action.kind == "press_key" and str(action.key or "").strip().lower() == "ctrl+a":
             if hasattr(self.backend, "verify_ctrl_a_selected"):
                 v_status, v_reason = self.backend.verify_ctrl_a_selected(action.control_id)

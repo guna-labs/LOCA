@@ -2276,3 +2276,21 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16U: Real key events, literal text input, rectangle only for mouse, control diagnostics (2027-01-01)
+
+### Created
+- tests/test_prompt_16u.py :: Added 5 tests covering VK down/up sequences with reverse modifier release on error, literal UTF-16 unicode typing & bounds, no-rect auto-mode type_text, real uiautomation API contract, disappeared control, and --gui-dump-control
+
+### Modified
+- docs/DESIGN.md :: Added real VK events, SendInput unicode, live re-resolution, and --gui-dump-control notes under Section 18
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16U and added Prompt 16U Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16U rules for real key events, literal unicode text, rectangle scope, and read-only diagnostics
+- loca/__main__.py :: Added --gui-dump-control "<app>" reusing CLI consent flow and added unsaved-text discard notice to --gui-demo
+- loca/agents/gui_actions.py :: Stopped forcing mouse/rectangle for type_text in auto mode and marked unreadable type_text read-back as unverified
+- loca/agents/gui_backend.py :: Replaced SendKeys shorthand with PressKey/ReleaseKey VK events and SendInput KEYEVENTF_UNICODE UTF-16 typing, added live UIA re-resolution, GetClickablePoint fallback with exception diagnostics, TextPattern read-back, and dump_app_controls()
+- tests/test_prompt_16t.py :: Updated literal typing event kind assertion from send_keys_literal to unicode_text
+- tests/test_screen_agent.py :: Allowed SendInput exclusively inside loca/agents/gui_backend.py alongside SendKeys
+
+### Deleted
+- none

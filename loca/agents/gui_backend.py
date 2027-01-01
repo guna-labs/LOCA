@@ -162,6 +162,67 @@ _BROWSER_MAIL_CHAT_TITLE_HINTS = (
 
 
 _SENDKEYS_SPECIAL_CHARS = frozenset({"{", "}", "^", "%", "+", "~", "(", ")"})
+MAX_TYPE_TEXT_CHARS = 500
+
+# Allowlisted key/combo -> (modifier VK names, main VK name) on uiautomation.Keys
+KEY_VK_SEQUENCES: dict[str, tuple[tuple[str, ...], str]] = {
+    "enter": ((), "VK_RETURN"),
+    "esc": ((), "VK_ESCAPE"),
+    "tab": ((), "VK_TAB"),
+    "shift+tab": (("VK_SHIFT",), "VK_TAB"),
+    "up": ((), "VK_UP"),
+    "down": ((), "VK_DOWN"),
+    "left": ((), "VK_LEFT"),
+    "right": ((), "VK_RIGHT"),
+    "home": ((), "VK_HOME"),
+    "end": ((), "VK_END"),
+    "pageup": ((), "VK_PRIOR"),
+    "pagedown": ((), "VK_NEXT"),
+    "space": ((), "VK_SPACE"),
+    "shift+f10": (("VK_SHIFT",), "VK_F10"),
+    "ctrl+a": (("VK_CONTROL",), "VK_A"),
+    "ctrl+c": (("VK_CONTROL",), "VK_C"),
+    "ctrl+v": (("VK_CONTROL",), "VK_V"),
+}
+
+
+def encode_utf16_units(text: str) -> list[int]:
+    """Encodes text into exact UTF-16LE code units for SendInput KEYEVENTF_UNICODE events."""
+    raw = str(text).encode("utf-16-le")
+    return [int.from_bytes(raw[i : i + 2], "little") for i in range(0, len(raw), 2)]
+
+
+def _send_unicode_text_win32(text: str, *, delay_seconds: float = 0.005) -> None:
+    """Sends literal UTF-16 code units via Win32 SendInput KEYEVENTF_UNICODE (zero command interpretation)."""
+    import time as _time
+
+    _INPUT_KEYBOARD = 1
+    _KEYEVENTF_KEYUP = 0x0002
+    _KEYEVENTF_UNICODE = 0x0004
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUT_UNION)]
+
+    user32 = ctypes.windll.user32
+    for unit in encode_utf16_units(text):
+        down = _INPUT(type=_INPUT_KEYBOARD, u=_INPUT_UNION(ki=_KEYBDINPUT(0, unit, _KEYEVENTF_UNICODE, 0, 0)))
+        up = _INPUT(type=_INPUT_KEYBOARD, u=_INPUT_UNION(ki=_KEYBDINPUT(0, unit, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP, 0, 0)))
+        user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+        user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+        if delay_seconds > 0:
+            _time.sleep(delay_seconds)
 
 
 def escape_sendkeys_literal(text: str) -> str:
@@ -201,6 +262,9 @@ class ControlInfo:
     ctrl_id: int | None = None
     is_password: bool = False
     rect: tuple[int, int, int, int] | None = None
+    automation_id: str = ""
+    class_name: str = ""
+    tree_pos: int = -1
 
 
 @dataclass(frozen=True)
@@ -817,7 +881,51 @@ class GuiBackend:
         pair = snap[1].get(control_id)
         if pair is None:
             return None, None
-        return pair[0], pair[1]
+        return pair[0], self._resolve_live_uia_node(pair[0])
+
+    def _resolve_live_uia_node(self, target: ControlInfo) -> Any:
+        """Re-resolves a control from the current live UIA tree using stable properties (never cached COM handle)."""
+        if target is None:
+            return None
+        win_info = self.get_snapshot_window(getattr(self, "current_snapshot_id", 0))
+        if win_info is None:
+            return None
+        try:
+            root = self._uia.GetRootControl()
+            win_node = None
+            for w in root.GetChildren() or []:
+                try:
+                    w_title = (w.Name or "").strip()
+                    if w_title == win_info.title:
+                        win_node = w
+                        break
+                except Exception:
+                    continue
+            if win_node is None:
+                return None
+            q: deque[Any] = deque([win_node])
+            visited = 0
+            fallback_node = None
+            while q and visited < MAX_TREE_VISIT:
+                node = q.popleft()
+                visited += 1
+                try:
+                    c_type = (node.ControlTypeName or "").replace("Control", "").strip().lower()
+                    c_name = (node.Name or "").strip()
+                    c_aid = str(getattr(node, "AutomationId", "") or "").strip()
+                    c_cls = str(getattr(node, "ClassName", "") or "").strip()
+                    if c_type == target.control_type.strip().lower() and c_name == target.name:
+                        if target.automation_id and c_aid == target.automation_id:
+                            return node
+                        if fallback_node is None and (not target.class_name or c_cls == target.class_name):
+                            fallback_node = node
+                    for ch in node.GetChildren() or []:
+                        q.append(ch)
+                except Exception:
+                    continue
+            return fallback_node
+        except Exception:
+            return None
 
     @staticmethod
     def _control_center(ctrl: Any, node: Any = None) -> tuple[int, int]:
@@ -988,15 +1096,22 @@ class GuiBackend:
         stop_flag: Any = None,
         force_mouse: bool = False,
     ) -> tuple[bool, bool, str]:
+        txt = str(text or "")
+        if not txt:
+            return False, False, "Refused: empty text."
+        if len(txt) > MAX_TYPE_TEXT_CHARS:
+            return False, False, f"Refused: text length {len(txt)} exceeds maximum {MAX_TYPE_TEXT_CHARS}."
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
-            raise GuiBackendError(f"Control id={control_id} not found.")
-        # Auto mode: prefer ValuePattern.SetValue when not a password control
-        if not force_mouse and not getattr(ctrl, "is_password", False):
+            raise GuiBackendError("control no longer available")
+        # Auto mode: prefer ValuePattern.SetValue when not read-only and not a password control (no rectangle needed)
+        if not force_mouse and not getattr(ctrl, "is_password", False) and node is not None:
             try:
-                if self._run_pattern_or_raise(control_id, "ValuePattern", lambda p: p.SetValue(str(text))):
-                    return True, False, f"Set value on '{ctrl.name}' via ValuePattern (length {len(text)})."
-            except GuiBackendError:
+                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+                if vp is not None and not bool(getattr(vp, "IsReadOnly", False)):
+                    vp.SetValue(txt)
+                    return True, False, f"Set value on '{ctrl.name}' via ValuePattern (length {len(txt)})."
+            except Exception:
                 pass
         fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
         if not fg_ok:
@@ -1005,55 +1120,49 @@ class GuiBackend:
             ready_ok, center, ready_msg = self.wait_control_ready(control_id)
             if not ready_ok or center is None:
                 return False, False, ready_msg
-            cx, cy = center
-            if not self.verify_point_in_target_window(cx, cy):
+            if not self.verify_point_in_target_window(center[0], center[1]):
                 return False, False, "Element at click point belongs to a different window."
-            self._uia.Click(cx, cy)
+            self._uia.Click(center[0], center[1])
         elif node is not None and hasattr(node, "SetFocus"):
             try:
                 node.SetFocus()
             except Exception:
                 pass
+        if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
+            return False, True, "Typing stopped by user."
         try:
-            escaped = escape_sendkeys_literal(str(text))
-            if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
-                return False, True, "Typing stopped by user."
-            self._uia.SendKeys(escaped, interval=0.01)
-            return True, True, f"Typed {len(text)} literal characters into '{ctrl.name}'."
+            _send_unicode_text_win32(txt)
+            return True, True, f"Typed {len(txt)} literal unicode characters into '{ctrl.name}'."
         except Exception as e:
-            raise GuiBackendError(f"Typing failed: {type(e).__name__}") from None
+            raise GuiBackendError(f"Literal unicode typing failed: {type(e).__name__}") from None
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
-        key_map = {
-            "enter": "{Enter}",
-            "esc": "{Esc}",
-            "tab": "{Tab}",
-            "shift+tab": "+{Tab}",
-            "up": "{Up}",
-            "down": "{Down}",
-            "left": "{Left}",
-            "right": "{Right}",
-            "home": "{Home}",
-            "end": "{End}",
-            "pageup": "{PageUp}",
-            "pagedown": "{PageDown}",
-            "space": " ",
-            "shift+f10": "+{F10}",
-            "ctrl+a": "^a",
-            "ctrl+c": "^c",
-            "ctrl+v": "^v",
-        }
-        token = key_map.get(str(key or "").strip().lower())
-        if token is None:
+        k_low = str(key or "").strip().lower()
+        seq = KEY_VK_SEQUENCES.get(k_low)
+        if seq is None:
             raise GuiBackendError(f"Unsupported key '{key}'.")
         fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
         if not fg_ok:
             return False, False, fg_reason
+        mod_names, main_name = seq
+        mod_vks = [getattr(self._uia.Keys, m) for m in mod_names]
+        main_vk = getattr(self._uia.Keys, main_name)
+        pressed_mods: list[int] = []
         try:
-            self._uia.SendKeys(token)
-            return True, True, f"Pressed key '{key}'."
+            for mvk in mod_vks:
+                self._uia.PressKey(mvk)
+                pressed_mods.append(mvk)
+            self._uia.PressKey(main_vk)
+            self._uia.ReleaseKey(main_vk)
+            return True, True, f"Pressed key '{k_low}' via virtual-key events."
         except Exception as e:
-            raise GuiBackendError(f"Key press failed: {type(e).__name__}") from None
+            raise GuiBackendError(f"Key event failed: {type(e).__name__}") from None
+        finally:
+            for mvk in reversed(pressed_mods):
+                try:
+                    self._uia.ReleaseKey(mvk)
+                except Exception:
+                    pass
 
     def scroll(self, amount: int, *, control_id: int | None = None) -> tuple[bool, bool, str]:
         fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
@@ -1144,6 +1253,7 @@ class GuiBackend:
             return False, None, f"Control id={control_id} not found."
         deadline = _time.monotonic() + max(0.0, float(timeout_seconds))
         last_rect: Any = None
+        last_rect_err: str = ""
         last_offscreen: Any = None
         while True:
             offscreen = False
@@ -1163,8 +1273,16 @@ class GuiBackend:
                     left, top, right, bottom = rect
                     if right > left and bottom > top and right > 0 and bottom > 0:
                         return True, ((left + right) // 2, (top + bottom) // 2), ""
-            except Exception:
-                pass
+            except Exception as exc:
+                last_rect_err = f"{type(exc).__name__}: {exc}"
+            if node is not None and hasattr(node, "GetClickablePoint") and not offscreen:
+                try:
+                    pt = node.GetClickablePoint()
+                    if isinstance(pt, (tuple, list)) and len(pt) >= 2 and pt[0] > 0 and pt[1] > 0:
+                        return True, (int(pt[0]), int(pt[1])), ""
+                except Exception as exc:
+                    if not last_rect_err:
+                        last_rect_err = f"GetClickablePoint {type(exc).__name__}: {exc}"
             if _time.monotonic() >= deadline:
                 break
             _time.sleep(0.2)
@@ -1177,8 +1295,9 @@ class GuiBackend:
                 minimized = bool(ctypes.windll.user32.IsIconic(target_hwnd))
             except Exception:
                 minimized = False
+        err_part = f" rect_error={last_rect_err}" if last_rect_err else ""
         diag = (
-            f"Control not ready: rect={last_rect} IsOffscreen={last_offscreen} "
+            f"Control not ready: rect={last_rect}{err_part} IsOffscreen={last_offscreen} "
             f"minimized={minimized} foreground={fg_proc} fg_title={fg_title} fg_blocked={fg_blocked}."
         )
         return False, None, diag
@@ -1193,7 +1312,101 @@ class GuiBackend:
                 return str(vp.Value or "")
         except Exception:
             pass
+        try:
+            tp = node.GetPattern(self._uia.PatternId.TextPattern)
+            if tp is not None:
+                return str(tp.DocumentRange.GetText(-1) or "")
+        except Exception:
+            pass
         return None
+
+    def dump_app_controls(self, app_query: str) -> tuple[bool, list[str]]:
+        """Read-only diagnostics for up to 25 controls (max 40 lines); NEVER prints text values."""
+        q = str(app_query or "").strip().lower()
+        if not q:
+            return False, ["Please specify an app name."]
+        wins = self.list_windows()
+        matched = next(
+            (w for w in wins if q in w.process_name.lower() or (w.title_visible and q in w.title.lower())),
+            None,
+        )
+        if matched is None:
+            return False, [f"No visible allowed window found matching '{app_query}'."]
+        if self.is_blocked_app(matched.process_name, matched.title, matched.window_class):
+            return False, [f"Refused: '{matched.process_name}' is a blocked app."]
+
+        shown_title = matched.title if matched.title_visible else "(hidden)"
+        lines: list[str] = [f"Process: {matched.process_name} | Title: {shown_title}"]
+
+        def _do_dump() -> list[str]:
+            out: list[str] = []
+            try:
+                root = self._uia.GetRootControl()
+                win_node = next(
+                    (
+                        w for w in (root.GetChildren() or [])
+                        if (w.Name or "").strip() == matched.title
+                    ),
+                    None,
+                )
+            except Exception as exc:
+                return [f"Could not inspect window tree: {type(exc).__name__}: {exc}"]
+            if win_node is None:
+                return ["Window node not found in UIA tree."]
+            target_types = {"edit", "document", "text"}
+            queue: deque[Any] = deque([win_node])
+            visited = 0
+            cid = 0
+            while queue and visited < MAX_TREE_VISIT and len(out) < 25:
+                node = queue.popleft()
+                visited += 1
+                try:
+                    c_type = (node.ControlTypeName or "").replace("Control", "").strip()
+                    ct_low = c_type.lower()
+                    has_focus = bool(getattr(node, "HasKeyboardFocus", False))
+                    patterns: list[str] = []
+                    val_len = -1
+                    for pname in ("TextPattern", "ValuePattern", "InvokePattern"):
+                        pid = getattr(self._uia.PatternId, pname, None)
+                        if pid is None:
+                            continue
+                        try:
+                            pat = node.GetPattern(pid)
+                            if pat is not None:
+                                patterns.append(pname)
+                                if pname == "ValuePattern" and val_len < 0:
+                                    val_len = len(str(pat.Value or ""))
+                                elif pname == "TextPattern" and val_len < 0:
+                                    val_len = len(str(pat.DocumentRange.GetText(-1) or ""))
+                        except Exception:
+                            continue
+                    include = ct_low in target_types or (ct_low == "pane" and has_focus) or bool(patterns)
+                    if include:
+                        cid += 1
+                        name = str(getattr(node, "Name", "") or "")[:40]
+                        aid = str(getattr(node, "AutomationId", "") or "")[:30]
+                        cls = str(getattr(node, "ClassName", "") or "")[:30]
+                        try:
+                            br = node.BoundingRectangle
+                            rect_s = f"({int(br.left)},{int(br.top)},{int(br.right)},{int(br.bottom)})"
+                        except Exception as rexc:
+                            rect_s = f"ERR({type(rexc).__name__})"
+                        off = getattr(node, "IsOffscreen", None)
+                        en = getattr(node, "IsEnabled", None)
+                        kf = getattr(node, "IsKeyboardFocusable", None)
+                        len_s = f" val_len={val_len}" if val_len >= 0 else ""
+                        out.append(
+                            f"id={cid} [{c_type}] {name!r} aid={aid!r} cls={cls!r} rect={rect_s} "
+                            f"off={off} en={en} focusable={kf} focus={has_focus} pats={','.join(patterns) or 'none'}{len_s}"
+                        )
+                    for ch in node.GetChildren() or []:
+                        queue.append(ch)
+                except Exception:
+                    continue
+            return out
+
+        lines.extend(self._run_in_uia_context(_do_dump))
+        return True, lines[:40]
 
     def verify_ctrl_a_selected(self, control_id: int | None) -> tuple[str, str]:
         """Verifies ctrl+a selection via TextPattern; returns ('verified'|'failed'|'unverified', reason)."""
@@ -1519,9 +1732,16 @@ class FakeGuiBackend:
         stop_flag: Any = None,
         force_mouse: bool = False,
     ) -> tuple[bool, bool, str]:
-        ctrl = self.controls[control_id]  # type: ignore[index]
+        txt = str(text or "")
+        if not txt:
+            return False, False, "Refused: empty text."
+        if len(txt) > MAX_TYPE_TEXT_CHARS:
+            return False, False, f"Refused: text length {len(txt)} exceeds maximum {MAX_TYPE_TEXT_CHARS}."
+        ctrl = self.controls.get(control_id)  # type: ignore[arg-type]
+        if ctrl is None:
+            raise GuiBackendError("control no longer available")
         if not force_mouse and self.has_value and not ctrl.is_password:
-            return self.set_value_control(control_id, text)
+            return self.set_value_control(control_id, txt)
         fg_ok, fg_reason = self.ensure_foreground(self.active_window)
         if not fg_ok:
             return False, False, fg_reason
@@ -1531,25 +1751,43 @@ class FakeGuiBackend:
                 return False, False, ready_msg
             if not self.verify_point_in_target_window(center[0], center[1]):
                 return False, False, "Element at click point belongs to a different window."
-        escaped = escape_sendkeys_literal(text)
-        self.real_inputs_sent.append({"kind": "send_keys_literal", "id": control_id, "escaped": escaped, "literal": text})
+        units = encode_utf16_units(txt)
+        self.real_inputs_sent.append({"kind": "unicode_text", "id": control_id, "units": units, "literal": txt})
         if self.type_text_updates_value:
-            self.values[control_id] = self.values.get(control_id, "") + str(text)  # type: ignore[index]
-        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(text), "escaped": escaped})
+            self.values[control_id] = self.values.get(control_id, "") + txt  # type: ignore[index]
+        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(txt), "literal": txt})
         self._run_hook("type_text", control_id)
-        return True, True, f"Typed length {len(text)}."
+        return True, True, f"Typed {len(txt)} literal unicode characters."
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
+        k_low = str(key or "").strip().lower()
+        seq = KEY_VK_SEQUENCES.get(k_low)
+        if seq is None:
+            raise GuiBackendError(f"Unsupported key '{key}'.")
         fg_ok, fg_reason = self.ensure_foreground(self.active_window)
         if not fg_ok:
             return False, False, fg_reason
-        self.real_inputs_sent.append({"kind": "press_key", "key": key})
-        if key == "ctrl+a" and self.select_on_ctrl_a:
-            for cid, val in self.values.items():
-                self._selected_text[cid] = val
-        self.actions_log.append({"kind": "press_key", "key": key, "real": True})
-        self._run_hook("press_key", None)
-        return True, True, f"Pressed '{key}'."
+        mod_names, main_name = seq
+        vk_events: list[tuple[str, str]] = []
+        pressed_mods: list[str] = []
+        try:
+            for mn in mod_names:
+                vk_events.append(("down", mn))
+                pressed_mods.append(mn)
+            if getattr(self, "simulate_key_error", False):
+                raise GuiBackendError("simulated key error")
+            vk_events.append(("down", main_name))
+            vk_events.append(("up", main_name))
+            if k_low == "ctrl+a" and self.select_on_ctrl_a:
+                for cid, val in self.values.items():
+                    self._selected_text[cid] = val
+            self.actions_log.append({"kind": "press_key", "key": k_low, "real": True})
+            self._run_hook("press_key", None)
+            return True, True, f"Pressed '{k_low}'."
+        finally:
+            for mn in reversed(pressed_mods):
+                vk_events.append(("up", mn))
+            self.real_inputs_sent.append({"kind": "vk_events", "key": k_low, "events": vk_events})
 
     def scroll(self, amount: int, *, control_id: int | None = None) -> tuple[bool, bool, str]:
         fg_ok, fg_reason = self.ensure_foreground(self.active_window)
