@@ -346,6 +346,142 @@ def read_control_state(control: Any, uia_mod: Any = None) -> dict[str, Any]:
     return state
 
 
+MAX_VALUE_APPEND_CHARS = 20000
+DEFAULT_ENUMERATE_MAX_DEPTH = 14
+DEFAULT_ENUMERATE_MAX_NODES = 800
+
+
+def enumerate_controls(
+    window_hwnd_or_node: Any,
+    *,
+    max_depth: int = DEFAULT_ENUMERATE_MAX_DEPTH,
+    max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
+    uia_mod: Any = None,
+) -> list[dict[str, Any]]:
+    """Single canonical BFS tree enumerator used by read_window, toggle demo, dump, and re-resolution."""
+    mod = uia_mod if uia_mod is not None else auto
+    root_node = None
+    if isinstance(window_hwnd_or_node, int):
+        if window_hwnd_or_node <= 0:
+            return []
+        cfh = getattr(mod, "ControlFromHandle", None)
+        if not callable(cfh):
+            return []
+        try:
+            root_node = cfh(window_hwnd_or_node)
+        except Exception:
+            return []
+    else:
+        root_node = window_hwnd_or_node
+    if root_node is None:
+        return []
+
+    depth_cap = max(1, int(max_depth))
+    node_cap = max(1, int(max_nodes))
+    items: list[dict[str, Any]] = []
+    queue: deque[tuple[Any, int, int]] = deque([(root_node, 0, -1)])
+    while queue and len(items) < node_cap:
+        node, depth, p_idx = queue.popleft()
+        idx = len(items)
+        try:
+            raw_name = str(getattr(node, "Name", "") or "")
+        except Exception:
+            raw_name = ""
+        parent_name = items[p_idx]["name"] if 0 <= p_idx < len(items) else ""
+        items.append({
+            "node": node,
+            "name": raw_name,
+            "depth": depth,
+            "parent_idx": p_idx,
+            "parent_name": parent_name,
+        })
+        if depth >= depth_cap:
+            continue
+        try:
+            children = node.GetChildren() or []
+        except Exception:
+            children = []
+        for ch in children:
+            queue.append((ch, depth + 1, idx))
+    return items
+
+
+def build_vk_char_events(text: str, *, vk_scan_fn: Callable[[int], int] | None = None) -> list[tuple[str, int]]:
+    """Builds per-character virtual-key (down/up, vk) events via VkKeyScanW.
+
+    Refuses any character that does not map on the current keyboard layout (no silent substitution).
+    """
+    if vk_scan_fn is None:
+        def _win_scan(code: int) -> int:
+            return int(ctypes.windll.user32.VkKeyScanW(code))
+        scanner: Callable[[int], int] = _win_scan
+    else:
+        scanner = vk_scan_fn
+
+    events: list[tuple[str, int]] = []
+    _VK_SHIFT = 0x10
+    _VK_CONTROL = 0x11
+    _VK_MENU = 0x12
+    for ch in str(text):
+        mapped = int(scanner(ord(ch)))
+        if mapped == -1:
+            raise GuiBackendError(f"Character {ch!r} cannot be mapped via VkKeyScanW on the current layout.")
+        vk = mapped & 0xFF
+        shift_state = (mapped >> 8) & 0xFF
+        mods: list[int] = []
+        if shift_state & 0x01:
+            mods.append(_VK_SHIFT)
+        if shift_state & 0x02:
+            mods.append(_VK_CONTROL)
+        if shift_state & 0x04:
+            mods.append(_VK_MENU)
+        for m in mods:
+            events.append(("down", m))
+        events.append(("down", vk))
+        events.append(("up", vk))
+        for m in reversed(mods):
+            events.append(("up", m))
+    return events
+
+
+def _send_vk_text_win32(
+    text: str,
+    *,
+    vk_scan_fn: Callable[[int], int] | None = None,
+    delay_seconds: float = 0.005,
+) -> int:
+    """Sends per-character virtual-key events via Win32 SendInput. Returns number of events sent."""
+    import time as _time
+
+    events = build_vk_char_events(text, vk_scan_fn=vk_scan_fn)
+    _INPUT_KEYBOARD = 1
+    _KEYEVENTF_KEYUP = 0x0002
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUT_UNION)]
+
+    user32 = ctypes.windll.user32
+    for action_kind, vk in events:
+        flags = _KEYEVENTF_KEYUP if action_kind == "up" else 0
+        inp = _INPUT(type=_INPUT_KEYBOARD, u=_INPUT_UNION(ki=_KEYBDINPUT(vk, 0, flags, 0, 0)))
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        if delay_seconds > 0:
+            _time.sleep(delay_seconds)
+    return len(events)
+
+
 def encode_utf16_units(text: str) -> list[int]:
     """Encodes text into exact UTF-16LE code units for SendInput KEYEVENTF_UNICODE events."""
     raw = str(text).encode("utf-16-le")
@@ -492,6 +628,7 @@ class ReadWindowResult:
     formatted_text: str = ""
     error: str | None = None
     snapshot_id: int = 0
+    all_controls: tuple[ControlInfo, ...] = ()
 
 
 def _strip_exe(name: str) -> str:
@@ -892,30 +1029,22 @@ class GuiBackend:
                 )
 
             all_named: list[tuple[int, ControlInfo]] = []
-            queue: deque[Any] = deque()
             try:
-                for ch in win_ctrl.GetChildren() or []:
-                    queue.append(ch)
+                enum_items = enumerate_controls(win_ctrl, max_depth=DEFAULT_ENUMERATE_MAX_DEPTH, max_nodes=DEFAULT_ENUMERATE_MAX_NODES, uia_mod=self._uia)
             except PermissionError:
                 return ReadWindowResult(ok=False, error="Cannot read this window (secure or elevated window).")
             except Exception as e:
                 if "access" in str(e).lower() or "denied" in str(e).lower():
                     return ReadWindowResult(ok=False, error="Cannot read this window (secure or elevated window).")
+                enum_items = []
 
-            visited = 0
             idx = 0
-            while queue and visited < MAX_TREE_VISIT:
-                node = queue.popleft()
-                visited += 1
+            for item in enum_items[1:]:  # skip root window node itself
+                node = item["node"]
                 info, is_named = self._extract_control_info(node)
                 if info is not None and is_named:
                     all_named.append((idx, info))
                     idx += 1
-                try:
-                    for ch in node.GetChildren() or []:
-                        queue.append(ch)
-                except Exception:
-                    continue
 
             total_named = len(all_named)
 
@@ -1067,6 +1196,24 @@ class GuiBackend:
                 pid=win_pid,
                 identity_unknown=id_unknown,
             )
+            all_numbered: list[ControlInfo] = []
+            for a_idx, (pos, ctrl) in enumerate(all_named, start=1):
+                all_numbered.append(ControlInfo(
+                    control_type=ctrl.control_type,
+                    name=ctrl.name,
+                    enabled=ctrl.enabled,
+                    toggle_state=ctrl.toggle_state,
+                    checked=ctrl.checked,
+                    selected=ctrl.selected,
+                    ctrl_id=a_idx,
+                    is_password=ctrl.is_password,
+                    rect=ctrl.rect,
+                    automation_id=ctrl.automation_id,
+                    class_name=ctrl.class_name,
+                    tree_pos=pos,
+                    sibling_index=sib_by_pos.get(pos, 0),
+                    patterns=ctrl.patterns,
+                ))
             self._snapshots = {snap_id: (win_info_obj, {c.ctrl_id: (c, None) for c in selected_ctrls if c.ctrl_id is not None})}
 
             return ReadWindowResult(
@@ -1082,6 +1229,7 @@ class GuiBackend:
                 truncated_by_chars=truncated_by_chars,
                 formatted_text=formatted_text,
                 snapshot_id=snap_id,
+                all_controls=tuple(all_numbered),
             )
 
         return self._run_in_uia_context(_do)
@@ -1158,23 +1306,20 @@ class GuiBackend:
         if not id_ok:
             return None
         try:
-            win_node = None
-            hwnd = int(getattr(win_info, "hwnd", 0) or 0)
-            if hwnd and hasattr(self._uia, "ControlFromHandle"):
-                win_node = self._uia.ControlFromHandle(hwnd)
-            if win_node is None:
-                return None
-            q: deque[Any] = deque([win_node])
-            visited = 0
+            enum_items = enumerate_controls(
+                hwnd,
+                max_depth=DEFAULT_ENUMERATE_MAX_DEPTH,
+                max_nodes=DEFAULT_ENUMERATE_MAX_NODES,
+                uia_mod=self._uia,
+            )
             sig_seen = 0
             fallback_node = None
             target_type = target.control_type.strip().lower()
             target_cls = target.class_name.strip()
             target_aid = target.automation_id.strip()
             target_sib = int(getattr(target, "sibling_index", 0) or 0)
-            while q and visited < MAX_TREE_VISIT:
-                node = q.popleft()
-                visited += 1
+            for item in enum_items:
+                node = item["node"]
                 try:
                     c_type = (node.ControlTypeName or "").replace("Control", "").strip().lower()
                     c_name = (node.Name or "").strip()
@@ -1191,8 +1336,6 @@ class GuiBackend:
                         if fallback_node is None:
                             fallback_node = node
                         sig_seen += 1
-                    for ch in node.GetChildren() or []:
-                        q.append(ch)
                 except Exception:
                     continue
             return fallback_node
@@ -1368,6 +1511,7 @@ class GuiBackend:
         stop_flag: Any = None,
         force_mouse: bool = False,
         keys_only: bool = False,
+        text_input_method: str = "auto",
     ) -> tuple[bool, bool, str]:
         import time as _time
 
@@ -1376,17 +1520,19 @@ class GuiBackend:
             return False, False, "Refused: empty text."
         if len(txt) > MAX_TYPE_TEXT_CHARS:
             return False, False, f"Refused: text length {len(txt)} exceeds maximum {MAX_TYPE_TEXT_CHARS}."
+        method = str(text_input_method or "auto").strip().lower()
+        if method not in ("auto", "unicode", "vk"):
+            method = "auto"
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             raise GuiBackendError("control no longer available")
 
         before_text, _before_diag = self.read_control_text_with_diag(control_id)
         tried_value = False
-        # 1. Auto mode (unless keys_only): SetValue allowed ONLY when confirmed EMPTY (len == 0), enabled, non-read-only, non-password
+        # 1. Value-append (preferred, verifiable): dual-read TextPattern and ValuePattern lengths must agree and <= 20000 chars.
         if (
             not keys_only
             and not force_mouse
-            and before_text == ""
             and getattr(ctrl, "enabled", True)
             and not getattr(ctrl, "is_password", False)
             and node is not None
@@ -1396,17 +1542,31 @@ class GuiBackend:
                 try:
                     vp = node.GetPattern(self._uia.PatternId.ValuePattern)
                     if vp is not None and not bool(getattr(vp, "IsReadOnly", False)):
-                        tried_value = True
-                        vp.SetValue(txt)
-                        _time.sleep(0.2)
-                        rb, _rb_d = self.read_control_text_with_diag(control_id)
-                        if rb is not None and rb == txt:
-                            return True, False, f"Typed {len(txt)} chars via path='value' (read_back_len={len(rb)})."
+                        val_text = str(vp.Value or "")
+                        tp_text: str | None = None
+                        if "TextPattern" in pats:
+                            try:
+                                tp = node.GetPattern(self._uia.PatternId.TextPattern)
+                                tp_text = str(tp.DocumentRange.GetText(-1) or "")
+                            except Exception:
+                                tp_text = None
+                        lengths_match = (tp_text is not None and len(tp_text) == len(val_text))
+                        if lengths_match and len(val_text) <= MAX_VALUE_APPEND_CHARS:
+                            existing = val_text
+                            expected_val = existing + txt
+                            tried_value = True
+                            vp.SetValue(expected_val)
+                            _time.sleep(0.3)
+                            rb, _rb_d = self.read_control_text_with_diag(control_id)
+                            if rb is not None and rb == expected_val and rb.startswith(existing):
+                                return True, False, (
+                                    f"Typed {len(txt)} chars via path='value' "
+                                    f"(before_len={len(existing)}, read_back_len={len(rb)})."
+                                )
                 except Exception:
                     pass
 
-        # 2. Keys path: foreground guard, re-resolve inside HWND, SetFocus + poll HasKeyboardFocus (<= 1s),
-        #    SendInput unicode, wait 300ms, read back up to 5 times 200ms apart.
+        # 2. Keys path: foreground guard, re-resolve inside HWND, SetFocus + poll HasKeyboardFocus (<= 1s)
         fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
         if not fg_ok:
             return False, False, fg_reason
@@ -1441,39 +1601,60 @@ class GuiBackend:
                     return False, False, "control did not take focus"
         if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
             return False, True, "Typing stopped by user."
-        events_sent = len(encode_utf16_units(txt)) * 2
-        try:
-            _send_unicode_text_win32(txt)
+
+        expected = (before_text or "") + txt
+
+        def _attempt_keys(use_method: str) -> tuple[bool, str | None, str, list[int], int]:
+            if use_method == "vk":
+                ev_count = _send_vk_text_win32(txt)
+            else:
+                ev_count = len(encode_utf16_units(txt)) * 2
+                _send_unicode_text_win32(txt)
             _time.sleep(0.3)
-            expected = (before_text or "") + txt
-            read_lens: list[int] = []
-            rb: str | None = None
-            rb_diag = ""
+            r_lens: list[int] = []
+            rb_val: str | None = None
+            rb_d = ""
             for attempt in range(5):
-                rb, rb_diag = self.read_control_text_with_diag(control_id, max_attempts=1, retry_delay=0.0)
-                read_lens.append(len(rb) if rb is not None else -1)
-                if rb is not None and rb != before_text and rb == expected:
-                    reads_s = ",".join(str(x) for x in read_lens)
-                    return True, True, (
-                        f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
-                        f"focus={focused_before}, reads: {reads_s}, read_back_len={len(rb)})."
-                    )
+                rb_val, rb_d = self.read_control_text_with_diag(control_id, max_attempts=1, retry_delay=0.0)
+                r_lens.append(len(rb_val) if rb_val is not None else -1)
+                if rb_val is not None and rb_val != before_text and rb_val == expected:
+                    return True, rb_val, rb_d, r_lens, ev_count
                 if attempt < 4:
                     _time.sleep(0.2)
-            reads_s = ",".join(str(x) for x in read_lens)
-            rb_len = read_lens[-1] if read_lens else -1
-            if rb is None:
-                return True, True, (
-                    f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
-                    f"focus={focused_before}, reads: {reads_s}, read_back unavailable: {rb_diag})."
-                )
+            return False, rb_val, rb_d, r_lens, ev_count
+
+        methods_to_try = [method] if method in ("unicode", "vk") else ["unicode", "vk"]
+        last_rb: str | None = None
+        last_diag = ""
+        last_lens: list[int] = []
+        last_events = 0
+        last_method = methods_to_try[0]
+        try:
+            for m_try in methods_to_try:
+                last_method = m_try
+                ok_k, last_rb, last_diag, last_lens, last_events = _attempt_keys(m_try)
+                reads_s = ",".join(str(x) for x in last_lens)
+                if ok_k and last_rb is not None:
+                    return True, True, (
+                        f"Typed {len(txt)} chars via path='keys' method={m_try} (events={last_events}, "
+                        f"focus={focused_before}, reads: {reads_s}, read_back_len={len(last_rb)})."
+                    )
+                if last_rb is None:
+                    return True, True, (
+                        f"Typed {len(txt)} chars via path='keys' method={m_try} (events={last_events}, "
+                        f"focus={focused_before}, reads: {reads_s}, read_back unavailable: {last_diag})."
+                    )
+            reads_s = ",".join(str(x) for x in last_lens)
+            rb_len = last_lens[-1] if last_lens else -1
             prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
             return False, True, (
                 f"{prefix}: expected len {len(expected)}, read_back_len={rb_len} "
-                f"(events={events_sent}, focus={focused_before}, reads: {reads_s})."
+                f"(method={last_method}, events={last_events}, focus={focused_before}, reads: {reads_s})."
             )
+        except GuiBackendError:
+            raise
         except Exception as e:
-            raise GuiBackendError(f"Literal unicode typing failed: {type(e).__name__}") from None
+            raise GuiBackendError(f"Literal typing failed: {type(e).__name__}") from None
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
         k_low = str(key or "").strip().lower()
@@ -1799,18 +1980,21 @@ class GuiBackend:
             if win_node is None:
                 return ["Window node not found in UIA tree."]
 
+            enum_items = enumerate_controls(
+                win_node,
+                max_depth=DEFAULT_ENUMERATE_MAX_DEPTH,
+                max_nodes=DEFAULT_ENUMERATE_MAX_NODES,
+                uia_mod=self._uia,
+            )
             records: list[dict[str, Any]] = []
-            idx_by_obj: dict[int, int] = {}
             children_by_idx: dict[int, list[int]] = {}
             parent_by_idx: dict[int, int] = {}
-            queue: deque[tuple[Any, int]] = deque([(win_node, -1)])
-            visited = 0
-            while queue and visited < MAX_TREE_VISIT:
-                node, p_idx = queue.popleft()
-                visited += 1
+            for item in enum_items:
+                node = item["node"]
+                p_idx = int(item["parent_idx"])
                 try:
                     c_type = (node.ControlTypeName or "").replace("Control", "").strip()
-                    name = str(getattr(node, "Name", "") or "")
+                    name = str(item["name"] or "")
                     aid = str(getattr(node, "AutomationId", "") or "")
                     cls = str(getattr(node, "ClassName", "") or "")
                     st = read_control_state(node, self._uia)
@@ -1841,15 +2025,12 @@ class GuiBackend:
                         "state": st,
                         "patterns": patterns,
                         "parent_idx": p_idx,
-                        "parent_name": records[p_idx]["name"] if p_idx >= 0 else "",
+                        "parent_name": str(item["parent_name"] or ""),
                     })
-                    idx_by_obj[id(node)] = r_idx
                     parent_by_idx[r_idx] = p_idx
                     children_by_idx.setdefault(r_idx, [])
                     if p_idx >= 0:
                         children_by_idx.setdefault(p_idx, []).append(r_idx)
-                    for ch in node.GetChildren() or []:
-                        queue.append((ch, r_idx))
                 except Exception:
                     continue
 
@@ -2289,6 +2470,7 @@ class FakeGuiBackend:
         stop_flag: Any = None,
         force_mouse: bool = False,
         keys_only: bool = False,
+        text_input_method: str = "auto",
     ) -> tuple[bool, bool, str]:
         txt = str(text or "")
         if not txt:
@@ -2300,14 +2482,21 @@ class FakeGuiBackend:
             raise GuiBackendError("control no longer available")
         before_text, _ = self.read_control_text_with_diag(control_id)
         tried_value = False
-        # 1. Auto mode (unless keys_only): SetValue allowed ONLY when control is confirmed EMPTY (before_text == "")
-        if not keys_only and not force_mouse and before_text == "" and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
-            tried_value = True
-            self.set_value_control(control_id, txt)
-            rb, _ = self.read_control_text_with_diag(control_id)
-            if rb == txt:
-                return True, False, f"Typed {len(txt)} chars via path='value' (read_back_len={len(rb)})."
-        # 2. Fallback to foreground guard + keyboard focus + literal unicode keys (append at caret)
+        # 1. Value-append (preferred, verifiable): dual-read length check & <= 20000 chars
+        if not keys_only and not force_mouse and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
+            val_mismatch = bool(getattr(self, "value_text_mismatch", False))
+            too_long = before_text is not None and len(before_text) > MAX_VALUE_APPEND_CHARS
+            if before_text is not None and not val_mismatch and not too_long:
+                expected_val = before_text + txt
+                tried_value = True
+                self.set_value_control(control_id, expected_val)
+                rb, _ = self.read_control_text_with_diag(control_id)
+                if rb is not None and rb == expected_val and rb.startswith(before_text):
+                    return True, False, (
+                        f"Typed {len(txt)} chars via path='value' "
+                        f"(before_len={len(before_text)}, read_back_len={len(rb)})."
+                    )
+        # 2. Fallback to foreground guard + keyboard focus + unicode/vk keys (append at caret)
         fg_ok, fg_reason = self.ensure_foreground(self.active_window)
         if not fg_ok:
             return False, False, fg_reason
@@ -2319,45 +2508,63 @@ class FakeGuiBackend:
                 return False, False, ready_msg
             if not self.verify_point_in_target_window(center[0], center[1]):
                 return False, False, "Element at click point belongs to a different window."
-        units = encode_utf16_units(txt)
-        events_sent = len(units) * 2
-        self.real_inputs_sent.append({"kind": "unicode_text", "id": control_id, "units": units, "literal": txt})
-        if self.type_text_updates_value:
-            self.values[control_id] = (before_text or "") + txt  # type: ignore[index]
+        req_method = str(text_input_method or getattr(self, "text_input_method", "auto") or "auto").strip().lower()
+        if req_method not in ("auto", "unicode", "vk"):
+            req_method = "auto"
+        methods_to_try = [req_method] if req_method in ("unicode", "vk") else ["unicode", "vk"]
+        works_mode = str(getattr(self, "keys_method_that_works", "both") or "both").lower()
         expected = (before_text or "") + txt
-        seq = getattr(self, "read_back_seq", None)
-        read_lens: list[int] = []
         rb = None
         rb_diag = ""
-        if seq is not None:
-            for item in list(seq)[:5]:
-                rb = item
-                read_lens.append(len(rb) if rb is not None else -1)
-                if rb is not None and rb != before_text and rb == expected:
-                    break
-        else:
-            for _attempt in range(5):
-                rb, rb_diag = self.read_control_text_with_diag(control_id, max_attempts=1, retry_delay=0.0)
-                read_lens.append(len(rb) if rb is not None else -1)
-                if rb is not None and rb != before_text and rb == expected:
-                    break
+        read_lens: list[int] = []
+        last_method = methods_to_try[0]
+        last_events = 0
+        for m_try in methods_to_try:
+            last_method = m_try
+            if m_try == "vk":
+                vk_evs = build_vk_char_events(txt, vk_scan_fn=getattr(self, "vk_scan_fn", None))
+                last_events = len(vk_evs)
+                self.real_inputs_sent.append({"kind": "vk_text", "id": control_id, "events": vk_evs, "literal": txt})
+            else:
+                units = encode_utf16_units(txt)
+                last_events = len(units) * 2
+                self.real_inputs_sent.append({"kind": "unicode_text", "id": control_id, "units": units, "literal": txt})
+            did_work = self.type_text_updates_value and (works_mode == "both" or works_mode == m_try)
+            if did_work:
+                self.values[control_id] = (before_text or "") + txt  # type: ignore[index]
+            seq = getattr(self, "read_back_seq", None)
+            read_lens = []
+            if seq is not None:
+                for item in list(seq)[:5]:
+                    rb = item
+                    read_lens.append(len(rb) if rb is not None else -1)
+                    if rb is not None and rb != before_text and rb == expected:
+                        break
+            else:
+                for _attempt in range(5):
+                    rb, rb_diag = self.read_control_text_with_diag(control_id, max_attempts=1, retry_delay=0.0)
+                    read_lens.append(len(rb) if rb is not None else -1)
+                    if rb is not None and rb != before_text and rb == expected:
+                        break
+            if rb is None or (rb != before_text and rb == expected):
+                break
         reads_s = ",".join(str(x) for x in read_lens)
-        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(txt), "literal": txt})
+        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(txt), "literal": txt, "method": last_method})
         self._run_hook("type_text", control_id)
         if rb is None:
             return True, True, (
-                f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
+                f"Typed {len(txt)} chars via path='keys' method={last_method} (events={last_events}, "
                 f"focus=True, reads: {reads_s}, read_back unavailable: {rb_diag})."
             )
         if rb != before_text and rb == expected:
             return True, True, (
-                f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
+                f"Typed {len(txt)} chars via path='keys' method={last_method} (events={last_events}, "
                 f"focus=True, reads: {reads_s}, read_back_len={len(rb)})."
             )
         prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
         return False, True, (
             f"{prefix}: expected len {len(expected)}, read_back_len={read_lens[-1]} "
-            f"(events={events_sent}, focus=True, reads: {reads_s})."
+            f"(method={last_method}, events={last_events}, focus=True, reads: {reads_s})."
         )
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:

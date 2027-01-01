@@ -311,3 +311,8 @@ Every operational tool available in LOCA must be explicitly assigned one of four
 ## Prompt 16Z: Complete Pattern Probing, Single State Reader & Keys-Path Focus Check
 - **Complete Probing & No Text Leakage:** `supported_patterns()` probes every integer `*Pattern` id exposed by `uiautomation.PatternId` (32 total) with zero cross-snapshot caching. `read_control_state()` returns pattern names, numeric values, and flags only (never text content; `value_length` only).
 - **Honest Verification & Focus Guard:** `ctrl+a` returns `verified` only when `TextPattern` selection equals a non-empty document text (empty or missing pattern is `unverified`). The keys path polls `HasKeyboardFocus` up to 1 s and refuses with `"control did not take focus"` and zero key events when unfocused. `--gui-dump-control` supports `--match` and `--limit` (default 60, max 150) under the same screen consent.
+
+## Prompt 17A: Single Enumerator, Value-Append Limits & Visual Confirmation
+- **Value-Append Limits:** `type_text` prefers dual-read verified `ValuePattern.SetValue(existing + typed)` only when `TextPattern` and `ValuePattern` lengths match and `len(existing) <= 20,000` chars. Value-append resets the caret and undo history and is intended for plain text controls; allowed apps still `LOG` and other apps still `ASK` with a text preview. Replace semantics remain refused.
+- **VK Mapping Safety:** `gui_text_input_method = "vk"` uses `VkKeyScanW` with Shift/Ctrl/Alt state and refuses any unmappable character (no silent substitution).
+- **Visual Confirmation:** Developer demos (`--gui-demo`, `--gui-demo-toggle`) prompt `"Do you see <expected> on screen? (yes/no)> "` (30 s, exact `"yes"`) and exit non-zero whenever human confirmation disagrees with the demo verdict.

@@ -287,6 +287,45 @@ def ensure_gui_consent_cli(
     return True, 0
 
 
+def _prompt_visual_confirmation(
+    expected_text: str,
+    *,
+    demo_passed: bool,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    timeout_seconds: float = 30.0,
+) -> tuple[str, int]:
+    """Asks the user to visually confirm the demo result on screen (30s daemon thread, exact 'yes')."""
+    import threading
+
+    emit = output_fn or print
+    reader = input_fn or input
+    prompt = f"Do you see {expected_text} on screen? (yes/no)> "
+    box: list[str] = []
+    errs: list[BaseException] = []
+
+    def _read() -> None:
+        try:
+            box.append(reader(prompt))
+        except BaseException as exc:
+            errs.append(exc)
+
+    th = threading.Thread(target=_read, name="VisualConfirmInput", daemon=True)
+    th.start()
+    th.join(timeout=timeout_seconds)
+    if th.is_alive():
+        verdict = "timeout"
+    elif errs or not box:
+        verdict = "no"
+    elif str(box[0] or "").strip().lower() == "yes":
+        verdict = "yes"
+    else:
+        verdict = "no"
+    emit(f"USER CONFIRMED: {verdict}")
+    agrees = (demo_passed and verdict == "yes") or ((not demo_passed) and verdict != "yes")
+    return verdict, (0 if agrees else 1)
+
+
 def run_gui_demo(
     config: Settings,
     *,
@@ -299,6 +338,9 @@ def run_gui_demo(
     mono_fn: Callable[[], float] | None = None,
     audit_log_path: Path | None = None,
     keys_only: bool = False,
+    text_input_method: str | None = None,
+    visual_input_fn: Callable[[str], str] | None = None,
+    confirm_visual: bool = False,
 ) -> int:
     """Runs --gui-demo using real AppAgent.tools() open_app handler, GuiActionExecutor, and gui_gate."""
     import time as _time
@@ -413,6 +455,7 @@ def run_gui_demo(
     type_res = key_res = right_res = append_res = None
     executor.begin_request()
     try:
+        use_method = str(text_input_method or getattr(config.brain, "gui_text_input_method", "auto") or "auto").strip().lower()
         type_res = executor.execute(
             GuiAction(
                 kind="type_text",
@@ -420,6 +463,7 @@ def run_gui_demo(
                 control_id=edit_ctrl.ctrl_id,
                 text="LOCA gui demo",
                 keys_only=keys_only,
+                text_input_method=use_method,
             )
         )
         lbl3 = _status_label(type_res)
@@ -457,7 +501,13 @@ def run_gui_demo(
 
         if not failed_any:
             append_res = executor.execute(
-                GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text=" 123")
+                GuiAction(
+                    kind="type_text",
+                    snapshot_id=read_res.snapshot_id,
+                    control_id=edit_ctrl.ctrl_id,
+                    text=" 123",
+                    text_input_method=use_method,
+                )
             )
             lbl5 = _status_label(append_res)
             emit(f"Step 5 (append ' 123'): {lbl5} {_fmt_ids(append_res)} before={append_res.before} after={append_res.after} - {append_res.message}")
@@ -478,7 +528,16 @@ def run_gui_demo(
         emit(f"Foreground after demo: {fp} (blocked={fb})")
 
     emit("Notepad text is unsaved and can be discarded.")
-    return 0 if not failed_any else 1
+    demo_ok = not failed_any
+    if confirm_visual or visual_input_fn is not None:
+        _v, v_rc = _prompt_visual_confirmation(
+            "'LOCA gui demo 123'" if not keys_only else "'LOCA gui demo'",
+            demo_passed=demo_ok,
+            input_fn=visual_input_fn,
+            output_fn=emit,
+        )
+        return v_rc if demo_ok else 1
+    return 0 if demo_ok else 1
 
 
 def run_gui_demo_toggle(
@@ -494,7 +553,8 @@ def run_gui_demo_toggle(
     sleep_fn: Callable[[float], None] | None = None,
     mono_fn: Callable[[], float] | None = None,
     audit_log_path: Path | None = None,
-    keys_only: bool = False,
+    visual_input_fn: Callable[[str], str] | None = None,
+    confirm_visual: bool = False,
 ) -> int:
     """Dev command: opens Settings page (default 'display'), toggles named TogglePattern control, verifies flip, ALWAYS reverts in finally."""
     import time as _time
@@ -556,18 +616,22 @@ def run_gui_demo_toggle(
     while True:
         read_res = be.read_window("Settings", goal=toggle_name)
         if read_res.ok:
+            pool = tuple(getattr(read_res, "all_controls", ()) or ()) or tuple(read_res.controls or ())
             found_now: list[Any] = []
-            for c in (read_res.controls or ()):
+            for c in pool:
                 if c.ctrl_id is None:
                     continue
                 st = be.read_control_state(c.ctrl_id) if hasattr(be, "read_control_state") else {}
                 tstate = str(st.get("toggle_state") or "").upper()
                 pats = tuple(st.get("patterns") or ())
-                has_toggle = ("TogglePattern" in pats) or (tstate in ("ON", "OFF"))
+                # Navigation controls (InvokePattern only, no TogglePattern) are NEVER selected
+                has_toggle = ("TogglePattern" in pats) or (tstate in ("ON", "OFF") and pats != ("InvokePattern",))
                 if normalize_control_name(c.name) == want_norm and has_toggle and tstate in ("ON", "OFF"):
                     found_now.append(c)
             if found_now:
-                toggle_matches = found_now
+                # Prefer ToggleSwitch class when present among TogglePattern controls
+                ts_only = [c for c in found_now if "toggleswitch" in (getattr(c, "class_name", "") or "").lower()]
+                toggle_matches = ts_only if len(ts_only) == 1 else found_now
                 break
         if clock() >= deadline:
             break
@@ -581,7 +645,8 @@ def run_gui_demo_toggle(
 
     def _emit_candidates() -> None:
         want_c = normalize_control_name(toggle_name)
-        matches = [c for c in (read_res.controls or ()) if want_c and want_c in normalize_control_name(c.name)]
+        pool_c = tuple(getattr(read_res, "all_controls", ()) or ()) or tuple(read_res.controls or ())
+        matches = [c for c in pool_c if want_c and want_c in normalize_control_name(c.name)]
         emit("CANDIDATES:")
         if not matches:
             emit("  (none)")
@@ -591,10 +656,11 @@ def run_gui_demo_toggle(
             pats = ",".join(tuple(st.get("patterns") or getattr(c, "patterns", ()) or ())) or "none"
             raw_ts = st.get("toggle_state") if st.get("toggle_state") is not None else c.toggle_state
             tstate = str(raw_ts).upper() if raw_ts is not None else "none"
+            aid_s = getattr(c, "automation_id", "") or "-"
             rect_s = str(getattr(c, "rect", None))
             emit(
                 f"  id={c.ctrl_id} type={c.control_type} class={getattr(c, 'class_name', '') or '-'} "
-                f"patterns=[{pats}] state={tstate} enabled={bool(c.enabled)} rect={rect_s}"
+                f"aid={aid_s} patterns=[{pats}] state={tstate} enabled={bool(c.enabled)} rect={rect_s}"
             )
 
     if len(toggle_matches) == 0:
@@ -644,7 +710,16 @@ def run_gui_demo_toggle(
             f"Step 4 (toggle '{toggle_name}'): {'PASS' if ok_demo else 'FAIL'} decision={r1.decision} "
             f"path={path_used} before={before_state} after={after_state} target_hwnd=0x{t_hwnd:x} target_pid={t_pid}"
         )
-        return 0 if ok_demo else 1
+        ret_rc = 0 if ok_demo else 1
+        if confirm_visual or visual_input_fn is not None:
+            _v, v_rc = _prompt_visual_confirmation(
+                f"{toggle_name} switch is back in its original position",
+                demo_passed=ok_demo,
+                input_fn=visual_input_fn,
+                output_fn=emit,
+            )
+            ret_rc = v_rc if ok_demo else 1
+        return ret_rc
     finally:
         if did_flip or not ok_demo:
             try:
@@ -857,6 +932,13 @@ def main(lock_path: Any | None = None) -> int:
         help="With --gui-demo, skip ValuePattern.SetValue and use the keys path from an empty Notepad.",
     )
     parser.add_argument(
+        "--method",
+        type=str,
+        choices=("auto", "unicode", "vk"),
+        default=None,
+        help="With --gui-demo --keys-only, force text input method (auto, unicode, or vk).",
+    )
+    parser.add_argument(
         "--gui-demo-toggle",
         nargs="?",
         const="Night light",
@@ -1048,9 +1130,9 @@ def main(lock_path: Any | None = None) -> int:
 
         if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None:
             if args.gui_demo:
-                return run_gui_demo(config, keys_only=args.keys_only)
+                return run_gui_demo(config, keys_only=args.keys_only, text_input_method=args.method, confirm_visual=True)
             if args.gui_demo_toggle is not None:
-                return run_gui_demo_toggle(args.gui_demo_toggle, config, page=args.page)
+                return run_gui_demo_toggle(args.gui_demo_toggle, config, page=args.page, confirm_visual=True)
             if args.gui_dump_control is not None:
                 return run_gui_dump_control(args.gui_dump_control, config, match=args.match, limit=args.limit)
             return run_gui_dump_menu(args.gui_dump_menu, config)

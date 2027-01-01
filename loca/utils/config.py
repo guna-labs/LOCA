@@ -183,6 +183,7 @@ class BrainConfig:
     screen_blocked_warning: str | None = None
     gui_actions_enabled: bool = False
     gui_input_mode: str = "auto"
+    gui_text_input_method: str = "auto"
     tool_shortlist_enabled: bool = True
     tool_shortlist_size: int = 8
 
@@ -477,6 +478,7 @@ def load_config(
         "screen_blocked_apps",
         "gui_actions_enabled",
         "gui_input_mode",
+        "gui_text_input_method",
         "tool_shortlist_enabled",
         "tool_shortlist_size",
     }
@@ -624,6 +626,12 @@ def load_config(
     if gui_input_mode not in ("auto", "mouse"):
         raise ConfigError(
             f"Invalid gui_input_mode in {toml_file}: '{gui_input_mode}'. Must be 'auto' or 'mouse'."
+        )
+    gui_text_input_method = brain_data.get("gui_text_input_method", "auto")
+    _validate_type(gui_text_input_method, str, "brain.gui_text_input_method", toml_file)
+    if gui_text_input_method not in ("auto", "unicode", "vk"):
+        raise ConfigError(
+            f"Invalid gui_text_input_method in {toml_file}: '{gui_text_input_method}'. Must be 'auto', 'unicode', or 'vk'."
         )
     if not isinstance(providers_table, dict):
         raise ConfigError(f"Type error in {toml_file}: section 'brain.providers' must be a table.")
@@ -805,6 +813,7 @@ def load_config(
             screen_blocked_warning=screen_blocked_warning,
             gui_actions_enabled=gui_actions_enabled,
             gui_input_mode=gui_input_mode,
+            gui_text_input_method=gui_text_input_method,
             tool_shortlist_enabled=tool_shortlist_enabled,
             tool_shortlist_size=tool_shortlist_size,
         ),

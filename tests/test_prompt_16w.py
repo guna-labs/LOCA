@@ -41,9 +41,9 @@ def test_append_only_setvalue_only_when_empty_and_no_replace(tmp_path: Path):
     ex_ne, audit_ne = _make_exec(tmp_path / "ne", be_ne)
     r_ne = ex_ne.execute(GuiAction("type_text", snapshot_id=1, control_id=1, text="XYZ"))
     assert r_ne.ok is True and r_ne.verified == "verified"
-    assert be_ne.set_value_calls == 0
+    assert be_ne.set_value_calls == 1
     assert be_ne.values[1] == "abcXYZ"
-    assert "path='keys'" in r_ne.message
+    assert "path='value'" in r_ne.message
 
     # Foreground process recorded in audit log, typed text NEVER logged
     raw_audit = audit_ne.read_text(encoding="utf-8")

@@ -48,6 +48,7 @@ class GuiAction:
     wait_seconds: float = 0.0
     replace: bool = False
     keys_only: bool = False
+    text_input_method: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -455,12 +456,22 @@ class GuiActionExecutor:
                     stop_flag=self.stop_flag,
                     force_mouse=force_mouse,
                     keys_only=action.keys_only,
+                    text_input_method=action.text_input_method,
                 )
             except TypeError:
                 try:
-                    return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag, force_mouse=force_mouse)
+                    return self.backend.type_text_control(
+                        cid,
+                        action.text,
+                        stop_flag=self.stop_flag,
+                        force_mouse=force_mouse,
+                        keys_only=action.keys_only,
+                    )
                 except TypeError:
-                    return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag)
+                    try:
+                        return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag, force_mouse=force_mouse)
+                    except TypeError:
+                        return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag)
         if k == "press_key":
             return self.backend.press_key(action.key)
         if k == "scroll":

@@ -2390,3 +2390,23 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17A: Single control enumerator, toggle by pattern, append-at-end typing, visual confirmation (2027-01-01)
+
+### Created
+- tests/test_prompt_17a.py :: Added 5 tests covering single deep enumerate_controls across read_window/dump, ToggleSwitch selection vs EntityItemButton, dual-read value-append limits, vk/unicode/auto fallback with unmappable refusal, and visual confirmation disagreement exit codes
+
+### Modified
+- config/settings.example.toml :: Added gui_text_input_method = "auto" default
+- docs/DESIGN.md :: Added Prompt 17A design note on single enumerator, ToggleSwitch preference, value-append limits, vk/unicode methods, and visual confirmation
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17A and added Prompt 17A Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 17A rules for value-append limits, VkKeyScanW unmappable refusal, and visual confirmation
+- loca/__main__.py :: Added _prompt_visual_confirmation(), --method flag, all_controls search with ToggleSwitch preference and aid in CANDIDATES, and visual confirm wiring in main()
+- loca/agents/gui_actions.py :: Added text_input_method field on GuiAction and forwarded it in _dispatch()
+- loca/agents/gui_backend.py :: Added enumerate_controls(max_depth=14, max_nodes=800), build_vk_char_events(), _send_vk_text_win32(), ReadWindowResult.all_controls, routed read_window/dump/_resolve_live_uia_node through enumerate_controls, enabled dual-read value-append (<= 20,000 chars), added auto unicode->vk fallback, and updated FakeGuiBackend
+- loca/utils/config.py :: Added gui_text_input_method ("auto" | "unicode" | "vk") config field and validation
+- tests/test_prompt_16w.py :: Updated non-empty control test to reflect Prompt 17A verified value-append contract
+
+### Deleted
+- none

@@ -90,6 +90,7 @@ answer_tools = [
 screen_control_enabled = false
 gui_actions_enabled = false
 gui_input_mode = "auto"
+gui_text_input_method = "auto"
 tool_shortlist_enabled = true
 tool_shortlist_size = 8
 screen_title_apps = [
