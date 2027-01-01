@@ -2294,3 +2294,18 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16V: Value-set fallback to typing, one pattern-detection function, honest read-back (2027-01-01)
+
+### Created
+- tests/test_prompt_16v.py :: Added 3 tests covering SetValue success vs noop fallback to keys, read-only/both-fail/fg+focus checks, single supported_patterns() helper across dump & verification, and Step 5 suffix append
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 16V note explaining RichEdit SetValue fallback and single shared supported_patterns()
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16V and added Prompt 16V Done row (64 tools / 60 declared unchanged)
+- loca/__main__.py :: Added existing-text warning and Step 5 (" 123" suffix append) in run_gui_demo()
+- loca/agents/gui_backend.py :: Added supported_patterns() single helper, *-title-safe live re-resolution, SetValue 200ms read-back fallback to SetFocus+HasKeyboardFocus+SendInput unicode, and FakeGuiBackend noop/read-only/focus flags
+- tests/test_prompt_16s.py :: Updated demo test with value_set_is_noop=True and Step 5 suffix append assertion
+
+### Deleted
+- none

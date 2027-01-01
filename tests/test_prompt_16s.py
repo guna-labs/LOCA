@@ -73,6 +73,7 @@ def test_gui_demo_end_to_end_real_app_agent_and_failure(tmp_path: Path):
         windows=[notepad_win],
         controls=[ControlInfo("Edit", "Text Editor", True, ctrl_id=1)],
         active_window=notepad_win,
+        value_set_is_noop=True,
     )
     store = ConsentStore(tmp_path / "consent.json")
     outs: list[str] = []
@@ -91,11 +92,12 @@ def test_gui_demo_end_to_end_real_app_agent_and_failure(tmp_path: Path):
     )
     assert rc == 0
     assert launched_ids == ["Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"]
-    assert fake_be.values[1] == "LOCA gui demo"
+    assert fake_be.values[1] == "LOCA gui demo 123"
     assert any("Step 1 (open Notepad): PASS" in line for line in outs)
     assert any("Step 2 (observe Notepad): PASS" in line for line in outs)
     assert any("Step 3 (type_text): PASS" in line for line in outs)
     assert any("Step 4 (press_key ctrl+a): PASS" in line for line in outs)
+    assert any("Step 5 (append ' 123'): PASS" in line for line in outs)
 
     # Failure path: Notepad window not found within 5 seconds
     class _MissingNotepadBackend(FakeGuiBackend):

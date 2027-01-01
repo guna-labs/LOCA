@@ -369,6 +369,10 @@ def run_gui_demo(
             return "UNVERIFIED"
         return "PASS"
 
+    init_state = be.read_control_state(edit_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
+    if init_state.get("value_length", 0) > 0:
+        emit("Notepad already holds text; PASS may be judged on appended text")
+
     type_res = executor.execute(
         GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
     )
@@ -379,12 +383,21 @@ def run_gui_demo(
     )
     emit(f"Step 4 (press_key ctrl+a): {_status_label(key_res)} - {key_res.message}")
 
+    append_res = executor.execute(
+        GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text=" 123")
+    )
+    emit(f"Step 5 (append ' 123'): {_status_label(append_res)} before={append_res.before} after={append_res.after} - {append_res.message}")
+
     if hasattr(be, "get_foreground_info"):
         _fh, fp, _ft, fb = be.get_foreground_info()
         emit(f"Foreground after demo: {fp} (blocked={fb})")
 
     emit("Notepad text is unsaved and can be discarded.")
-    return 0 if (type_res.ok and key_res.ok and type_res.verified != "failed" and key_res.verified != "failed") else 1
+    all_ok = (
+        type_res.ok and key_res.ok and append_res.ok
+        and type_res.verified != "failed" and key_res.verified != "failed" and append_res.verified != "failed"
+    )
+    return 0 if all_ok else 1
 
 
 def run_gui_dump_control(

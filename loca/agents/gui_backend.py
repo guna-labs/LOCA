@@ -186,6 +186,36 @@ KEY_VK_SEQUENCES: dict[str, tuple[tuple[str, ...], str]] = {
 }
 
 
+SUPPORTED_PATTERN_NAMES: tuple[str, ...] = (
+    "TextPattern",
+    "ValuePattern",
+    "InvokePattern",
+    "TogglePattern",
+    "ScrollPattern",
+)
+
+
+def supported_patterns(control: Any, uia_mod: Any = None) -> set[str]:
+    """Single shared pattern-detection function built strictly on GetPattern(PatternId.X)."""
+    if control is None or not hasattr(control, "GetPattern"):
+        return set()
+    mod = uia_mod if uia_mod is not None else auto
+    pat_ids = getattr(mod, "PatternId", None)
+    if pat_ids is None:
+        return set()
+    found: set[str] = set()
+    for pname in SUPPORTED_PATTERN_NAMES:
+        pid = getattr(pat_ids, pname, None)
+        if pid is None:
+            continue
+        try:
+            if control.GetPattern(pid) is not None:
+                found.add(pname)
+        except Exception:
+            continue
+    return found
+
+
 def encode_utf16_units(text: str) -> list[int]:
     """Encodes text into exact UTF-16LE code units for SendInput KEYEVENTF_UNICODE events."""
     raw = str(text).encode("utf-16-le")
@@ -893,10 +923,12 @@ class GuiBackend:
         try:
             root = self._uia.GetRootControl()
             win_node = None
+            target_title_clean = (win_info.title or "").strip().lstrip("*").strip().lower()
             for w in root.GetChildren() or []:
                 try:
                     w_title = (w.Name or "").strip()
-                    if w_title == win_info.title:
+                    w_clean = w_title.lstrip("*").strip().lower()
+                    if w_title == win_info.title or (target_title_clean and w_clean == target_title_clean):
                         win_node = w
                         break
                 except Exception:
@@ -1096,6 +1128,8 @@ class GuiBackend:
         stop_flag: Any = None,
         force_mouse: bool = False,
     ) -> tuple[bool, bool, str]:
+        import time as _time
+
         txt = str(text or "")
         if not txt:
             return False, False, "Refused: empty text."
@@ -1104,15 +1138,26 @@ class GuiBackend:
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             raise GuiBackendError("control no longer available")
-        # Auto mode: prefer ValuePattern.SetValue when not read-only and not a password control (no rectangle needed)
-        if not force_mouse and not getattr(ctrl, "is_password", False) and node is not None:
-            try:
-                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
-                if vp is not None and not bool(getattr(vp, "IsReadOnly", False)):
-                    vp.SetValue(txt)
-                    return True, False, f"Set value on '{ctrl.name}' via ValuePattern (length {len(txt)})."
-            except Exception:
-                pass
+
+        before_text = self.read_control_text(control_id) or ""
+        tried_value = False
+        # 1. Auto mode: try ValuePattern.SetValue (when enabled, non-read-only, non-password), wait 200ms, verify read-back
+        if not force_mouse and getattr(ctrl, "enabled", True) and not getattr(ctrl, "is_password", False) and node is not None:
+            pats = supported_patterns(node, self._uia)
+            if "ValuePattern" in pats:
+                try:
+                    vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+                    if vp is not None and not bool(getattr(vp, "IsReadOnly", False)):
+                        tried_value = True
+                        vp.SetValue(txt)
+                        _time.sleep(0.2)
+                        rb = self.read_control_text(control_id)
+                        if rb is not None and rb == txt:
+                            return True, False, f"Typed {len(txt)} chars via path='value' (read_back_len={len(rb)})."
+                except Exception:
+                    pass
+
+        # 2. Fallback (or mouse mode): foreground guard, focus+verify HasKeyboardFocus, SendInput unicode, wait 200ms, read back
         fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
         if not fg_ok:
             return False, False, fg_reason
@@ -1128,11 +1173,21 @@ class GuiBackend:
                 node.SetFocus()
             except Exception:
                 pass
+            if hasattr(node, "HasKeyboardFocus") and not bool(getattr(node, "HasKeyboardFocus", True)):
+                return False, False, "Control did not receive keyboard focus (zero key events sent)."
         if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
             return False, True, "Typing stopped by user."
         try:
             _send_unicode_text_win32(txt)
-            return True, True, f"Typed {len(txt)} literal unicode characters into '{ctrl.name}'."
+            _time.sleep(0.2)
+            rb = self.read_control_text(control_id)
+            rb_len = len(rb) if rb is not None else -1
+            if rb is not None and (rb == txt or (before_text and rb.endswith(txt))):
+                return True, True, f"Typed {len(txt)} chars via path='keys' (read_back_len={rb_len})."
+            if rb is None:
+                return True, True, f"Typed {len(txt)} chars via path='keys' (read_back unavailable)."
+            prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
+            return False, True, f"{prefix}: expected '{txt}' (len {len(txt)}), read_back_len={rb_len}."
         except Exception as e:
             raise GuiBackendError(f"Literal unicode typing failed: {type(e).__name__}") from None
 
@@ -1364,22 +1419,19 @@ class GuiBackend:
                     c_type = (node.ControlTypeName or "").replace("Control", "").strip()
                     ct_low = c_type.lower()
                     has_focus = bool(getattr(node, "HasKeyboardFocus", False))
-                    patterns: list[str] = []
+                    pats = supported_patterns(node, self._uia)
+                    patterns = sorted(pats)
                     val_len = -1
-                    for pname in ("TextPattern", "ValuePattern", "InvokePattern"):
-                        pid = getattr(self._uia.PatternId, pname, None)
-                        if pid is None:
-                            continue
+                    if "ValuePattern" in pats:
                         try:
-                            pat = node.GetPattern(pid)
-                            if pat is not None:
-                                patterns.append(pname)
-                                if pname == "ValuePattern" and val_len < 0:
-                                    val_len = len(str(pat.Value or ""))
-                                elif pname == "TextPattern" and val_len < 0:
-                                    val_len = len(str(pat.DocumentRange.GetText(-1) or ""))
+                            val_len = len(str(node.GetPattern(self._uia.PatternId.ValuePattern).Value or ""))
                         except Exception:
-                            continue
+                            pass
+                    if val_len < 0 and "TextPattern" in pats:
+                        try:
+                            val_len = len(str(node.GetPattern(self._uia.PatternId.TextPattern).DocumentRange.GetText(-1) or ""))
+                        except Exception:
+                            pass
                     include = ct_low in target_types or (ct_low == "pane" and has_focus) or bool(patterns)
                     if include:
                         cid += 1
@@ -1409,17 +1461,12 @@ class GuiBackend:
         return True, lines[:40]
 
     def verify_ctrl_a_selected(self, control_id: int | None) -> tuple[str, str]:
-        """Verifies ctrl+a selection via TextPattern; returns ('verified'|'failed'|'unverified', reason)."""
+        """Verifies ctrl+a selection via shared supported_patterns(); returns ('verified'|'failed'|'unverified', reason)."""
         _ctrl, node = self._get_uia_node_for_control(control_id)
-        if node is None:
+        if node is None or "TextPattern" not in supported_patterns(node, self._uia):
             return "unverified", "TextPattern unavailable."
         try:
-            tp_id = getattr(self._uia.PatternId, "TextPattern", None)
-            if tp_id is None:
-                return "unverified", "TextPattern unavailable."
-            tp = node.GetPattern(tp_id)
-            if tp is None:
-                return "unverified", "TextPattern unavailable."
+            tp = node.GetPattern(self._uia.PatternId.TextPattern)
             doc = tp.DocumentRange.GetText(-1) or ""
             sels = tp.GetSelection() or []
             sel_text = "".join(r.GetText(-1) or "" for r in sels)
@@ -1456,6 +1503,9 @@ class FakeGuiBackend:
         has_text_pattern: bool = True,
         select_on_ctrl_a: bool = True,
         type_text_updates_value: bool = True,
+        value_set_is_noop: bool = False,
+        is_read_only: bool = False,
+        has_keyboard_focus: bool = True,
         blocked_apps: tuple[str, ...] | None = None,
         mono_fn: Callable[[], float] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
@@ -1482,6 +1532,10 @@ class FakeGuiBackend:
         self.has_text_pattern = has_text_pattern
         self.select_on_ctrl_a = select_on_ctrl_a
         self.type_text_updates_value = type_text_updates_value
+        self.value_set_is_noop = value_set_is_noop
+        self.is_read_only = is_read_only
+        self.has_keyboard_focus = has_keyboard_focus
+        self.set_value_calls = 0
         self.blocked_apps = tuple(blocked_apps) if blocked_apps is not None else DEFAULT_SCREEN_BLOCKED_APPS
         self._mono_fn = mono_fn
         self._sleep_fn = sleep_fn
@@ -1718,7 +1772,8 @@ class FakeGuiBackend:
     def set_value_control(self, control_id: int | None, text: str) -> tuple[bool, bool, str]:
         if not self.has_value:
             raise GuiBackendError("ValuePattern unavailable.")
-        if self.type_text_updates_value:
+        self.set_value_calls += 1
+        if self.type_text_updates_value and not self.value_set_is_noop:
             self.values[control_id] = str(text)  # type: ignore[index]
         self.actions_log.append({"kind": "set_value", "id": control_id, "real": False, "len": len(text)})
         self._run_hook("set_value", control_id)
@@ -1740,11 +1795,21 @@ class FakeGuiBackend:
         ctrl = self.controls.get(control_id)  # type: ignore[arg-type]
         if ctrl is None:
             raise GuiBackendError("control no longer available")
-        if not force_mouse and self.has_value and not ctrl.is_password:
-            return self.set_value_control(control_id, txt)
+        before_text = self.values.get(control_id, "")  # type: ignore[arg-type]
+        tried_value = False
+        # 1. Auto mode: try SetValue when enabled, not read-only, non-password, and verify read-back
+        if not force_mouse and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
+            tried_value = True
+            self.set_value_control(control_id, txt)
+            rb = self.values.get(control_id, "")  # type: ignore[arg-type]
+            if rb == txt:
+                return True, False, f"Typed {len(txt)} chars via path='value' (read_back_len={len(rb)})."
+        # 2. Fallback to foreground guard + keyboard focus + literal unicode keys
         fg_ok, fg_reason = self.ensure_foreground(self.active_window)
         if not fg_ok:
             return False, False, fg_reason
+        if not self.has_keyboard_focus:
+            return False, False, "Control did not receive keyboard focus (zero key events sent)."
         if force_mouse:
             ready_ok, center, ready_msg = self.wait_control_ready(control_id)
             if not ready_ok or center is None:
@@ -1754,10 +1819,14 @@ class FakeGuiBackend:
         units = encode_utf16_units(txt)
         self.real_inputs_sent.append({"kind": "unicode_text", "id": control_id, "units": units, "literal": txt})
         if self.type_text_updates_value:
-            self.values[control_id] = self.values.get(control_id, "") + txt  # type: ignore[index]
+            self.values[control_id] = before_text + txt  # type: ignore[index]
+        rb = self.values.get(control_id, "")  # type: ignore[arg-type]
         self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(txt), "literal": txt})
         self._run_hook("type_text", control_id)
-        return True, True, f"Typed {len(txt)} literal unicode characters."
+        if rb == txt or (before_text and rb.endswith(txt)):
+            return True, True, f"Typed {len(txt)} chars via path='keys' (read_back_len={len(rb)})."
+        prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
+        return False, True, f"{prefix}: expected len {len(txt)}, read_back_len={len(rb)}."
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
         k_low = str(key or "").strip().lower()
