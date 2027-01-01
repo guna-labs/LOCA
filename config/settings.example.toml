@@ -1,0 +1,110 @@
+app_name = "LOCA"
+log_level = "INFO"
+
+[network]
+offline_ok = true
+
+[tools]
+disabled = []
+
+[apps]
+protected = [
+    "cmd",
+    "command prompt",
+    "powershell",
+    "windows powershell",
+    "terminal",
+    "windows terminal",
+    "regedit",
+    "registry editor",
+    "wscript",
+    "cscript",
+    "mshta",
+    "wsl",
+    "bash",
+    "git bash",
+    "git cmd",
+    "anaconda powershell prompt",
+    "anaconda prompt",
+]
+
+[files]
+excluded_dirs = [
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "System Volume Information",
+    "$Recycle.Bin",
+    "Recovery",
+]
+dev_folders = [
+    "site-packages",
+    "node_modules",
+    "venv",
+    ".venv",
+    "env",
+    ".git",
+    "__pycache__",
+    ".gradle",
+    ".m2",
+    ".cache",
+    "anaconda3",
+    "miniconda3",
+    ".conda",
+    ".npm",
+]
+protected_paths = []
+open_allowed_extensions = [
+    "txt",
+    "md",
+    "pdf",
+    "csv",
+    "json",
+    "log",
+    "png",
+    "jpg",
+    "jpeg",
+]
+
+[brain]
+enabled = false
+provider = "groq"
+order = ["groq"]
+timeout_seconds = 15
+declaration_mode = "compact"
+answer_from_results = false
+answer_max_output_chars = 3000
+answer_tools = [
+    "cpu_status",
+    "ram_status",
+    "disk_status",
+    "battery_status",
+    "top_processes",
+    "why_slow",
+    "check_internet",
+    "network_info",
+    "audio_status",
+    "brightness_get",
+]
+screen_control_enabled = false
+tool_shortlist_enabled = true
+tool_shortlist_size = 8
+screen_title_apps = [
+    "Settings",
+    "File Explorer",
+    "Notepad",
+    "Calculator",
+]
+
+[brain.providers.groq]
+model = "openai/gpt-oss-120b"
+max_calls_per_minute = 8
+max_calls_per_day = 150
+max_tokens_per_minute = 7500
+max_tokens_per_day = 190000
+
+[lane]
+enabled = false
+extra_blocked = []
+timeout_seconds = 30

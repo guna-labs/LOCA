@@ -1,0 +1,13 @@
+.env
+.venv/
+data/
+logs/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.db
+*.sqlite
+*.log
+*.jsonl
+eval/results/
+config/settings.toml

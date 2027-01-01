@@ -1,0 +1,490 @@
+"""Main execution entry point for LOCA.
+
+Checks Python version, initializes configuration, registry, stop flag,
+SQLite history database, and launches either startup diagnostics (--check)
+or interactive console loop.
+Built in Prompt 1, updated in Prompts 2, 3, and 3B.
+"""
+
+import argparse
+import json
+import logging
+import sys
+from typing import Any
+
+# Version gate: must be at least Python 3.11
+if sys.version_info < (3, 11):
+    print(
+        f"ERROR: LOCA requires Python 3.11 or higher. Running on {sys.version}.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+from loca.agents.action_agent import ActionAgent
+from loca.agents.action_runner import ActionRunner
+from loca.agents.app_agent import AppAgent
+from loca.agents.audio_backend import AudioBackend
+from loca.agents.display_backend import DisplayBackend
+from loca.agents.file_agent import FileAgent
+from loca.agents import network_backend
+from loca.agents.network_agent import NetworkAgent
+from loca.agents.power_agent import PowerAgent
+from loca.agents.screen_agent import ScreenAgent
+from loca.agents.system_agent import SystemAgent
+from loca.agents.system_windows import SystemWindowsAgent
+from loca.core.builtin_agent import CoreAgent
+from loca.core.brain import Brain
+from loca.core.llm_client import GroqProvider
+from loca.core.orchestrator import Orchestrator
+from loca.core.parser import RuleParser
+from loca.core.quota import QuotaGuard
+from loca.core.registry import Registry
+from loca.core.skills import SkillStore
+from loca.safety.action_policy import ActionPolicy
+from loca.safety.permissions import PermissionPolicy
+from loca.safety.stop import StopFlag
+from loca.storage.db import Database
+from loca.ui.console import Console
+from loca.utils.config import Settings, get_project_root, load_config, validate_apps_config, validate_files_config, validate_tools_config
+from loca.utils.logger import setup_logger
+from loca.utils.single_instance import SingleInstanceLock
+
+
+def create_default_registry(
+    settings: Settings,
+    stop_flag: StopFlag,
+    action_policy: ActionPolicy | None = None,
+    action_runner: ActionRunner | None = None,
+    skill_store: SkillStore | None = None,
+    gui_backend: Any | None = None,
+    provider: Any | None = None,
+    quota_guard: QuotaGuard | None = None,
+    online_check_fn: Any | None = None,
+) -> tuple[Registry, CoreAgent]:
+    """Instantiates and registers all default LOCA agents, validating tools configuration."""
+    registry = Registry()
+    core_agent = CoreAgent(settings=settings, registry=registry, stop_flag=stop_flag)
+    registry.register_agent(core_agent)
+    system_agent = SystemAgent(
+        stop_flag=stop_flag,
+        audio_backend=AudioBackend(),
+        display_backend=DisplayBackend(),
+    )
+    registry.register_agent(system_agent)
+    system_windows_agent = SystemWindowsAgent()
+    registry.register_agent(system_windows_agent)
+    app_agent = AppAgent(stop_flag=stop_flag, settings=settings)
+    registry.register_agent(app_agent)
+    power_agent = PowerAgent()
+    registry.register_agent(power_agent)
+    file_agent = FileAgent(stop_flag=stop_flag, settings=settings)
+    registry.register_agent(file_agent)
+    network_agent = NetworkAgent(stop_flag=stop_flag)
+    registry.register_agent(network_agent)
+
+    lane_cfg = getattr(settings, "lane", None)
+    files_cfg = getattr(settings, "files", None)
+    effective_policy = action_policy or ActionPolicy(
+        extra_blocked=lane_cfg.extra_blocked if lane_cfg else (),
+        max_script_chars=lane_cfg.max_script_chars if lane_cfg else 4000,
+        project_root=get_project_root(),
+        extra_protected_paths=files_cfg.protected_paths if files_cfg else (),
+    )
+    effective_runner = action_runner or ActionRunner(
+        timeout_seconds=lane_cfg.timeout_seconds if lane_cfg else 30.0,
+    )
+    action_agent = ActionAgent(
+        policy=effective_policy,
+        runner=effective_runner,
+        stop_flag=stop_flag,
+        skill_store=skill_store,
+    )
+    registry.register_agent(action_agent)
+
+    screen_agent = ScreenAgent(
+        settings=settings,
+        stop_flag=stop_flag,
+        backend=gui_backend,
+        provider=provider,
+        quota_guard=quota_guard,
+        online_check_fn=online_check_fn,
+    )
+    registry.register_agent(screen_agent)
+
+    validate_tools_config(settings, registry._tools.keys())
+    validate_apps_config(settings)
+    validate_files_config(settings)
+    return registry, core_agent
+
+
+def build_app(
+    settings: Settings | None = None,
+    db: Database | None = None,
+    stop_flag: StopFlag | None = None,
+    confirm_controlled: bool = False,
+    parser: Any = None,
+    stop_grace_seconds: float = 5.0,
+    poll_seconds: float = 0.1,
+    brain: Any | None = None,
+    action_runner: ActionRunner | None = None,
+    action_policy: ActionPolicy | None = None,
+    skill_store: SkillStore | None = None,
+    clock_fn: Any | None = None,
+) -> tuple[Orchestrator, CoreAgent, Console, StopFlag]:
+    """Builds and wires the LOCA application components with a shared StopFlag."""
+    if settings is None:
+        settings = load_config()
+
+    shared_stop = stop_flag or StopFlag()
+    lane_cfg = getattr(settings, "lane", None)
+    files_cfg = getattr(settings, "files", None)
+    effective_policy = action_policy or ActionPolicy(
+        extra_blocked=lane_cfg.extra_blocked if lane_cfg else (),
+        max_script_chars=lane_cfg.max_script_chars if lane_cfg else 4000,
+        project_root=get_project_root(),
+        extra_protected_paths=files_cfg.protected_paths if files_cfg else (),
+    )
+    effective_runner = action_runner or ActionRunner(
+        timeout_seconds=lane_cfg.timeout_seconds if lane_cfg else 30.0,
+    )
+    effective_skill_store = skill_store or SkillStore(clock_fn=clock_fn)
+
+    registry, core_agent = create_default_registry(
+        settings,
+        shared_stop,
+        action_policy=effective_policy,
+        action_runner=effective_runner,
+        skill_store=effective_skill_store,
+    )
+
+    rule_parser = parser or RuleParser(registry)
+    suggester = rule_parser.suggest if hasattr(rule_parser, "suggest") else None
+
+    disabled_tools = set(settings.tools.disabled) if hasattr(settings, "tools") else set()
+    policy = PermissionPolicy(confirm_controlled=confirm_controlled)
+
+    if brain is None:
+        groq_cfg = settings.brain.providers.get("groq") if (hasattr(settings, "brain") and hasattr(settings.brain, "providers")) else None
+        groq_key = settings.provider_keys.get("groq") if hasattr(settings, "provider_keys") else None
+        provider = None
+        if groq_cfg is not None:
+            from loca.core.llm_client import build_provider
+
+            provider_name = settings.brain.provider if hasattr(settings.brain, "provider") else "groq"
+            provider = build_provider(
+                provider_name,
+                api_key=groq_key or "",
+                model=groq_cfg.model,
+                base_url=groq_cfg.base_url,
+                timeout_seconds=settings.brain.timeout_seconds,
+            )
+        quota_guard = QuotaGuard(
+            max_calls_per_minute=groq_cfg.max_calls_per_minute if groq_cfg else 8,
+            max_calls_per_day=groq_cfg.max_calls_per_day if groq_cfg else 150,
+            max_tokens_per_minute=groq_cfg.max_tokens_per_minute if groq_cfg else 7500,
+            max_tokens_per_day=groq_cfg.max_tokens_per_day if groq_cfg else 190000,
+        )
+        brain_enabled = settings.brain.enabled if hasattr(settings, "brain") else False
+        lane_enabled = bool(brain_enabled and (lane_cfg.enabled if lane_cfg else True))
+        brain = Brain(
+            registry=registry,
+            provider=provider,
+            quota_guard=quota_guard,
+            enabled=brain_enabled,
+            declaration_mode=settings.brain.declaration_mode if hasattr(settings, "brain") else "compact",
+            disabled_tools=disabled_tools,
+            action_policy=effective_policy,
+            skill_store=effective_skill_store,
+            lane_enabled=lane_enabled,
+            tool_shortlist_enabled=settings.brain.tool_shortlist_enabled if hasattr(settings, "brain") else True,
+            tool_shortlist_size=settings.brain.tool_shortlist_size if hasattr(settings, "brain") else 8,
+        )
+
+    screen_agent = registry._agents.get("screen")
+    if isinstance(screen_agent, ScreenAgent):
+        if screen_agent.provider is None:
+            screen_agent.provider = getattr(brain, "provider", None)
+        if screen_agent.quota is None:
+            screen_agent.quota = getattr(brain, "quota", None)
+        if hasattr(brain, "online_check_fn") and brain.online_check_fn is not None:
+            screen_agent.online_check_fn = brain.online_check_fn
+        else:
+            screen_agent.online_check_fn = network_backend.is_online
+
+    orchestrator = Orchestrator(
+        registry=registry,
+        policy=policy,
+        history=db,
+        stop_flag=shared_stop,
+        parser=rule_parser,
+        suggester=suggester,
+        disabled_tools=disabled_tools,
+        stop_grace_seconds=stop_grace_seconds,
+        poll_seconds=poll_seconds,
+        brain=brain,
+    )
+    console = Console(orchestrator=orchestrator)
+    if isinstance(screen_agent, ScreenAgent) and screen_agent.step_output_fn is None:
+        screen_agent.step_output_fn = lambda msg: console.output_fn(msg)
+    return orchestrator, core_agent, console, shared_stop
+
+
+def _flush_logs() -> None:
+    for handler in list(logging.getLogger("loca").handlers):
+        try:
+            handler.flush()
+        except Exception:
+            pass
+
+
+def main(lock_path: Any | None = None) -> int:
+    parser = argparse.ArgumentParser(description="LOCA - Local Operating & Computer Assistant")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Run startup verification check and exit cleanly.",
+    )
+    parser.add_argument(
+        "--tray",
+        action="store_true",
+        help="Launch LOCA with system tray icon and compact window.",
+    )
+    parser.add_argument(
+        "--tray-smoke",
+        action="store_true",
+        help="Build real tray icon and window, run for 3 seconds, destroy both, and exit cleanly.",
+    )
+    parser.add_argument(
+        "--screen-smoke",
+        action="store_true",
+        help="Read visible window titles (allowed apps only) and Settings controls without network/model calls, then exit.",
+    )
+    parser.add_argument(
+        "--screen-dump",
+        type=str,
+        default=None,
+        metavar="GOAL",
+        help="Print the exact compact Settings control list the model would receive for GOAL without model/network calls.",
+    )
+    parser.add_argument(
+        "--save",
+        action="store_true",
+        help="With --screen-dump, save the JSON dump to eval/fixtures/screen_settings_display.json.",
+    )
+    args = parser.parse_args()
+
+    instance_lock: SingleInstanceLock | None = None
+    db: Database | None = None
+    orchestrator: Orchestrator | None = None
+    stop_flag: StopFlag | None = None
+    tray: Any | None = None
+    stopped_printed = False
+
+    def _report_ctrl_c() -> None:
+        nonlocal stopped_printed
+        if not stopped_printed:
+            stopped_printed = True
+            print("\nLOCA stopped.")
+
+    try:
+        try:
+            config = load_config()
+            create_default_registry(config, StopFlag())
+        except Exception as e:
+            print(f"Configuration initialization error: {e}", file=sys.stderr)
+            return 1
+
+        logger = setup_logger("loca", settings=config)
+
+        # Print Configuration Summary banner only for --check (verified by tests) and console mode
+        if args.check or not (args.tray or args.tray_smoke or args.screen_smoke or args.screen_dump is not None):
+            banner = [
+                "=" * 50,
+                f"  {config.app_name} - Local Operating & Computer Assistant",
+                "=" * 50,
+                f"Python Version : {sys.version.split()[0]}",
+            ]
+            for line in config.provider_status_lines():
+                banner.append(line)
+            banner.extend([
+                "-" * 50,
+                "Configuration Summary:",
+                config.masked_summary(),
+                "=" * 50,
+            ])
+            print("\n".join(banner))
+
+        if args.check:
+            logger.info("LOCA startup check completed successfully.")
+            return 0
+
+        if args.screen_smoke:
+            from loca.agents.gui_backend import GuiBackend
+
+            backend = GuiBackend(
+                title_apps=config.brain.screen_title_apps,
+                blocked_apps=config.brain.screen_blocked_apps,
+            )
+            wins = backend.list_windows()
+            print(f"Visible windows: {len(wins)}")
+            for w in wins[:5]:
+                shown_title = w.title if w.title_visible else "(hidden)"
+                print(f"  - {shown_title} [{w.process_name}, {w.window_class}]")
+            settings_win = next((w for w in wins if w.title_visible and "settings" in w.title.lower()), None)
+            if settings_win is not None:
+                read_res = backend.read_window("Settings", goal="night light")
+                if not read_res.ok:
+                    print(f"Settings read: {read_res.error}")
+                else:
+                    print(
+                        f"Settings controls: {len(read_res.controls)} of {read_res.total_named_controls} "
+                        f"({len(read_res.formatted_text)} chars, partial={read_res.partial}, omitted={read_res.omitted_count})"
+                    )
+                    night_ctrls = [c for c in read_res.controls if "night" in c.name.lower()]
+                    for c in night_ctrls:
+                        print(f"  night control: [{c.control_type}] {c.name} enabled={c.enabled} toggle={c.toggle_state}")
+                    if not night_ctrls:
+                        print("  night control: not found in compact list")
+            else:
+                print("Settings window: not open or not visible")
+            return 0
+
+        if args.screen_dump is not None:
+            from loca.agents.gui_backend import GuiBackend
+
+            goal_text = str(args.screen_dump)
+            backend = GuiBackend(
+                title_apps=config.brain.screen_title_apps,
+                blocked_apps=config.brain.screen_blocked_apps,
+            )
+            wins = backend.list_windows()
+            win_records = []
+            print(f"Visible windows: {len(wins)}")
+            for w in wins:
+                shown_title = w.title if w.title_visible else "(hidden)"
+                print(f"  - {shown_title} [{w.process_name}, {w.window_class}]")
+                win_records.append({
+                    "title": shown_title,
+                    "process_name": w.process_name,
+                    "window_class": w.window_class,
+                    "title_visible": bool(w.title_visible),
+                })
+
+            settings_win = next((w for w in wins if w.title_visible and "settings" in w.title.lower()), None)
+            read_res = None
+            if settings_win is not None:
+                read_res = backend.read_window("Settings", goal=goal_text)
+                if not read_res.ok:
+                    print(f"Settings read: {read_res.error}")
+                else:
+                    print(read_res.formatted_text)
+            else:
+                print("Settings window: not open or not visible")
+
+            if args.save:
+                out_path = get_project_root() / "eval" / "fixtures" / "screen_settings_display.json"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "goal": goal_text,
+                    "windows": win_records,
+                    "settings_found": settings_win is not None,
+                    "read_ok": bool(read_res and read_res.ok),
+                    "error": read_res.error if (read_res and not read_res.ok) else None,
+                    "total_named_controls": read_res.total_named_controls if (read_res and read_res.ok) else 0,
+                    "omitted_count": read_res.omitted_count if (read_res and read_res.ok) else 0,
+                    "goal_matched_count": read_res.goal_matched_count if (read_res and read_res.ok) else 0,
+                    "partial": bool(read_res and read_res.partial),
+                    "formatted_text": read_res.formatted_text if (read_res and read_res.ok) else "",
+                    "controls": [
+                        {
+                            "id": c.ctrl_id,
+                            "control_type": c.control_type,
+                            "name": c.name,
+                            "enabled": c.enabled,
+                            "toggle_state": c.toggle_state,
+                            "checked": c.checked,
+                            "selected": c.selected,
+                        }
+                        for c in (read_res.controls if (read_res and read_res.ok) else ())
+                    ],
+                }
+                out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                print(f"Saved screen dump to {out_path}")
+            return 0
+
+        instance_lock = SingleInstanceLock(lock_path=lock_path)
+        if not instance_lock.acquire():
+            print("LOCA is already running. Close the existing instance first.")
+            return 0
+
+        # Initialize SQLite history database only after acquiring single-instance lock
+        try:
+            db_path = get_project_root() / "data" / "loca.db"
+            db = Database(db_path)
+        except Exception as e:
+            print(f"History is unavailable: {e}", file=sys.stderr)
+
+        orchestrator, core_agent, console, stop_flag = build_app(
+            settings=config,
+            db=db,
+        )
+        if args.tray or args.tray_smoke:
+            from loca.ui.tray import LocaTray
+            from loca.ui.window import LocaWindow
+
+            status_agent = SystemAgent(
+                stop_flag=None,
+                audio_backend=AudioBackend(),
+                display_backend=DisplayBackend(),
+            )
+            window = LocaWindow(
+                frontend=console,
+                cached_online_fn=lambda: getattr(network_backend, "_cached_online", None),
+                status_agent=status_agent,
+                smoke_seconds=3.0 if args.tray_smoke else None,
+            )
+            console.output_fn = window.emit_output
+            tray = LocaTray(
+                on_open=window.request_open_from_tray,
+                on_status=window.request_status_from_tray,
+                on_stop=window.stop_current_action,
+                on_quit=window.request_quit_from_tray,
+            )
+            window.tray_controller = tray
+            window.start()
+        else:
+            console.start()
+    except KeyboardInterrupt:
+        if orchestrator is not None:
+            try:
+                if orchestrator.has_pending():
+                    orchestrator.confirmations.cancel_pending()
+                orchestrator.request_stop()
+            except Exception:
+                pass
+        elif stop_flag is not None:
+            try:
+                stop_flag.request_stop()
+            except Exception:
+                pass
+        _report_ctrl_c()
+    finally:
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+        _flush_logs()
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+        if instance_lock is not None:
+            instance_lock.release()
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
