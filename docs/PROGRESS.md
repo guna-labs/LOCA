@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 64
 - Declared count: 60
-- Current snapshot ID: 16A
-- Current phase: Prompt 16A (GUI action foundation, gate, audit log, consent, routing text)
+- Current snapshot ID: 16R
+- Current phase: Prompt 16R (GUI consent prompt for CLI commands)
 
 ## Prompt Roadmap
 
@@ -53,6 +53,7 @@
 | 15B | Call efficiency, wait-and-continue, settings pages by URI | Done | 2027-01-01 | Quota defaults `8`/`150` calls (`7,500`/`190,000` tokens), `(model calls used: N)` line, deterministic window selection cutting `use_screen` to `<= 1` inner model call (`0` when closed/list/blocked), `QuotaGuard.wait_and_reserve` (`<= 60s`, stop-aware), `open_settings_page(page)` (`SAFE`, `ms-settings:<slug>`) + `parser.py` settings rule, and quieted read-only learned replay disclaimer when AI answer is produced; `64` tools / `60` declared |
 | 15C | Routing repair, learned-action hygiene, screen hint, GitHub | Done | 2027-01-01 | Boosted `open_settings_page` in `shortlist.py` for `settings` queries, tightened `run_action`/`open_settings_page` declarations, converted exact `Start-Process ms-settings:<slug>` scripts to SAFE `open_settings_page` without learning prompt, appended wrong-page Settings hint in `screen_agent.py` (0 extra calls), updated `.gitignore` |
 | 16A | GUI action primitives, gate, audit log, consent, routing text | Done | 2027-01-01 | Added `gui_gate.py`, `gui_actions.py`, UIA patterns/mouse/Esc/`FakeGuiBackend` in `gui_backend.py`, versioned `gui_actions` consent + `revoke gui consent`, `gui_actions_enabled`/`gui_input_mode` config, `--gui-demo`/`--gui-dump-menu`, and `use_screen`/`run_action` routing text (`64` tools / `60` declared unchanged) |
+| 16R | GUI consent prompt for CLI commands | Done | 2027-01-01 | Added `ensure_gui_consent_cli()` in `loca/__main__.py` with 30s daemon-thread timeout (no `msvcrt`) so `--gui-demo` and `--gui-dump-menu` grant consent interactively and continue (`64` tools / `60` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

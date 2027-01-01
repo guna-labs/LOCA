@@ -2234,3 +2234,16 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16R: GUI consent prompt for CLI commands (2027-01-01)
+
+### Created
+- tests/test_prompt_16r.py :: Added 10 tests covering CLI GUI consent yes/YES/no/y/empty/extra/EOF/KeyboardInterrupt/timeout/already-granted/disabled/version-bump
+
+### Modified
+- docs/DESIGN.md :: Added CLI consent step note under Section 18
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16R and added Prompt 16R Done row (64 tools / 60 declared unchanged)
+- loca/__main__.py :: Added ensure_gui_consent_cli() using a 30s daemon-thread input timeout (no msvcrt) for --gui-demo and --gui-dump-menu
+
+### Deleted
+- none

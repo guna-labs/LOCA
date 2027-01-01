@@ -10,7 +10,7 @@ import argparse
 import json
 import logging
 import sys
-from typing import Any
+from typing import Any, Callable
 
 # Version gate: must be at least Python 3.11
 if sys.version_info < (3, 11):
@@ -237,6 +237,55 @@ def _flush_logs() -> None:
             pass
 
 
+def ensure_gui_consent_cli(
+    consent_store: Any,
+    *,
+    gui_actions_enabled: bool,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    timeout_seconds: float = 30.0,
+) -> tuple[bool, int]:
+    """Prompts for versioned gui_actions consent on CLI commands with a 30s daemon-thread timeout."""
+    import threading
+    from loca.agents.gui_actions import GUI_DISABLED_MESSAGE
+    from loca.utils.consent import GUI_CONSENT_TEXT
+
+    emit = output_fn or print
+    if not gui_actions_enabled:
+        emit(GUI_DISABLED_MESSAGE)
+        return False, 1
+    if consent_store.has_gui_consent():
+        return True, 0
+
+    emit(GUI_CONSENT_TEXT)
+    reader = input_fn or input
+    result_box: list[str] = []
+    err_box: list[BaseException] = []
+
+    def _read() -> None:
+        try:
+            result_box.append(reader("confirm (yes/no)> "))
+        except BaseException as exc:
+            err_box.append(exc)
+
+    th = threading.Thread(target=_read, name="GuiConsentInput", daemon=True)
+    th.start()
+    th.join(timeout=max(0.0, float(timeout_seconds)))
+
+    if th.is_alive() or err_box or not result_box:
+        emit("GUI consent not granted. Nothing was done.")
+        return False, 1
+
+    answer = str(result_box[0] or "").strip().lower()
+    if answer != "yes":
+        emit("GUI consent not granted. Nothing was done.")
+        return False, 1
+
+    consent_store.grant_gui_consent()
+    emit("GUI actions consent granted.")
+    return True, 0
+
+
 def main(lock_path: Any | None = None) -> int:
     parser = argparse.ArgumentParser(description="LOCA - Local Operating & Computer Assistant")
     parser.add_argument(
@@ -438,12 +487,12 @@ def main(lock_path: Any | None = None) -> int:
             from loca.utils.consent import ConsentStore, GUI_CONSENT_TEXT
 
             consent_store = ConsentStore()
-            if not config.brain.gui_actions_enabled:
-                print(GUI_DISABLED_MESSAGE)
-                return 1
-            if not consent_store.has_gui_consent():
-                print(GUI_CONSENT_TEXT)
-                return 1
+            ok_consent, consent_rc = ensure_gui_consent_cli(
+                consent_store,
+                gui_actions_enabled=config.brain.gui_actions_enabled,
+            )
+            if not ok_consent:
+                return consent_rc
 
             backend = GuiBackend(
                 title_apps=config.brain.screen_title_apps,
