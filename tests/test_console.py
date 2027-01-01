@@ -110,7 +110,7 @@ def test_console_run_ping_and_about():
     assert "pong" in outputs
     about_text = "\n".join(outputs)
     assert "App Name: LOCA" in about_text
-    assert "Registered Tools: 64" in about_text
+    assert "Registered Tools: 65" in about_text
 
 
 def test_console_bad_arguments():

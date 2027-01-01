@@ -1,0 +1,122 @@
+[
+  {
+    "id": 0,
+    "parent": null,
+    "type": "TitleBar",
+    "name": "Untitled - Notepad",
+    "class": "",
+    "aid": "",
+    "patterns": ["ValuePattern"],
+    "state": null,
+    "rect": [0, 0, 0, 0],
+    "enabled": true
+  },
+  {
+    "id": 1,
+    "parent": 0,
+    "type": "Button",
+    "name": "Minimize",
+    "class": "Button",
+    "aid": "Minimize",
+    "patterns": ["InvokePattern"],
+    "state": null,
+    "rect": [820, 0, 866, 32],
+    "enabled": true
+  },
+  {
+    "id": 2,
+    "parent": 0,
+    "type": "Button",
+    "name": "Maximize",
+    "class": "Button",
+    "aid": "Maximize",
+    "patterns": ["InvokePattern"],
+    "state": null,
+    "rect": [866, 0, 912, 32],
+    "enabled": true
+  },
+  {
+    "id": 3,
+    "parent": 0,
+    "type": "Button",
+    "name": "Close",
+    "class": "Button",
+    "aid": "Close",
+    "patterns": ["InvokePattern"],
+    "state": null,
+    "rect": [912, 0, 958, 32],
+    "enabled": true
+  },
+  {
+    "id": 4,
+    "parent": null,
+    "type": "MenuItem",
+    "name": "File",
+    "class": "MenuItem",
+    "aid": "",
+    "patterns": ["InvokePattern"],
+    "state": null,
+    "rect": [10, 40, 50, 70],
+    "enabled": true
+  },
+  {
+    "id": 5,
+    "parent": null,
+    "type": "MenuItem",
+    "name": "Edit",
+    "class": "MenuItem",
+    "aid": "",
+    "patterns": ["InvokePattern"],
+    "state": null,
+    "rect": [55, 40, 95, 70],
+    "enabled": true
+  },
+  {
+    "id": 6,
+    "parent": null,
+    "type": "MenuItem",
+    "name": "View",
+    "class": "MenuItem",
+    "aid": "",
+    "patterns": ["InvokePattern"],
+    "state": null,
+    "rect": [100, 40, 145, 70],
+    "enabled": true
+  },
+  {
+    "id": 7,
+    "parent": null,
+    "type": "Document",
+    "name": "Text editor",
+    "class": "RichEditD2DPT",
+    "aid": "",
+    "patterns": ["LegacyIAccessiblePattern", "ScrollPattern", "TextEditPattern", "TextPattern", "ValuePattern"],
+    "state": null,
+    "rect": [1, 93, 959, 1039],
+    "enabled": true
+  },
+  {
+    "id": 8,
+    "parent": null,
+    "type": "Text",
+    "name": "Ln 1, Col 1",
+    "class": "TextBlock",
+    "aid": "",
+    "patterns": [],
+    "state": null,
+    "rect": [10, 1040, 120, 1065],
+    "enabled": true
+  },
+  {
+    "id": 9,
+    "parent": null,
+    "type": "Text",
+    "name": "0 characters",
+    "class": "TextBlock",
+    "aid": "",
+    "patterns": [],
+    "state": null,
+    "rect": [130, 1040, 260, 1065],
+    "enabled": true
+  }
+]

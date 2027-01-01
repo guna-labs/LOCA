@@ -45,9 +45,9 @@ def test_system_windows_agent_specs():
     assert "Windows" in agent.description
 
     tools = agent.tools()
-    assert len(tools) == 13
+    assert len(tools) == 14
 
-    expected_tool_names = {f"open_{t.id}" for t in TARGETS} | {"open_settings_page"}
+    expected_tool_names = {f"open_{t.id}" for t in TARGETS} | {"open_settings_page", "ai_usage"}
     registered_names = {t.name for t in tools}
     assert registered_names == expected_tool_names
 
@@ -57,6 +57,9 @@ def test_system_windows_agent_specs():
         if tool.name == "open_settings_page":
             assert tool.level == Level.SAFE
             assert len(tool.params) == 1
+        elif tool.name == "ai_usage":
+            assert tool.level == Level.SAFE
+            assert len(tool.params) == 0
         else:
             assert tool.level == Level.CONTROLLED
             assert len(tool.params) == 0

@@ -1,0 +1,18 @@
+[
+  {"id": 0, "parent": null, "type": "MenuItem", "name": "system", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 0, 220, 28], "enabled": true},
+  {"id": 1, "parent": null, "type": "MenuItem", "name": "open", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 28, 220, 56], "enabled": true},
+  {"id": 2, "parent": null, "type": "MenuItem", "name": "open in new tab", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 56, 220, 84], "enabled": true},
+  {"id": 3, "parent": null, "type": "MenuItem", "name": "open in new window", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 84, 220, 112], "enabled": true},
+  {"id": 4, "parent": null, "type": "MenuItem", "name": "pin to quick access", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 112, 220, 140], "enabled": true},
+  {"id": 5, "parent": null, "type": "MenuItem", "name": "pin to start", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 140, 220, 168], "enabled": true},
+  {"id": 6, "parent": null, "type": "MenuItem", "name": "compress to", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 168, 220, 196], "enabled": true},
+  {"id": 7, "parent": null, "type": "MenuItem", "name": "copy as path", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 196, 220, 224], "enabled": true},
+  {"id": 8, "parent": null, "type": "MenuItem", "name": "properties", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 224, 220, 252], "enabled": true},
+  {"id": 9, "parent": null, "type": "MenuItem", "name": "open in terminal", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 252, 220, 280], "enabled": true},
+  {"id": 10, "parent": null, "type": "MenuItem", "name": "wiztree", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 280, 220, 308], "enabled": true},
+  {"id": 11, "parent": null, "type": "MenuItem", "name": "show more options", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 308, 220, 336], "enabled": true},
+  {"id": 12, "parent": null, "type": "MenuItem", "name": "cut", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 336, 220, 364], "enabled": true},
+  {"id": 13, "parent": null, "type": "MenuItem", "name": "copy", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 364, 220, 392], "enabled": true},
+  {"id": 14, "parent": null, "type": "MenuItem", "name": "rename", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 392, 220, 420], "enabled": true},
+  {"id": 15, "parent": null, "type": "MenuItem", "name": "delete", "class": "", "aid": "", "patterns": ["InvokePattern"], "state": null, "rect": [0, 420, 220, 448], "enabled": true}
+]

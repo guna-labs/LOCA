@@ -410,8 +410,8 @@ def test_launch_settings_uri_and_open_settings_page_tool():
     assert spec.level == Level.SAFE
     ok_res = spec.handler(page="personalization")
     assert ok_res.ok is True
-    assert "personalization" in ok_res.message
-    assert "needs verification on your device" in ok_res.message
+    assert "personalization" in ok_res.message.lower()
+    assert "could not verify" in ok_res.message
     assert launched_slugs == ["personalization"]
 
     bad_res = spec.handler(page="http:evil")

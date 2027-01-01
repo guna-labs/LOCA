@@ -1,6 +1,8 @@
 .env
 .venv/
 data/
+!loca/data/
+!loca/data/settings_pages.json
 logs/
 __pycache__/
 .pytest_cache/

@@ -2444,3 +2444,36 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17D: Real-dump fixtures, Settings page catalog with verification, ai_usage tool, timing fix (2027-01-01)
+
+### Created
+- loca/core/settings_pages.py :: Settings catalog loader and rapidfuzz resolver (exact slug -> exact title/synonym -> fuzzy score >= 85 with >= 8 pt margin; never guesses)
+- loca/data/settings_pages.json :: 45 Windows Settings pages with titles and synonyms (source="memory")
+- tests/fixtures/ui/display_night_light.json :: Real Display-page Night light UIA fixture (no text values)
+- tests/fixtures/ui/explorer_folder_context_menu.json :: Real Explorer folder context-menu UIA fixture (16 items)
+- tests/fixtures/ui/notepad_empty.json :: Real empty Notepad UIA fixture (RichEditD2DPT)
+- tests/test_prompt_17d.py :: Added 7 tests covering catalog validity, resolver margin/ambiguity, post-launch verification, ai_usage read-only/shortlist/counts, fixture-driven demos & gate matrix, dump --save confinement, and timing omission
+
+### Modified
+- docs/CAPABILITIES.md :: Added open_settings_page (catalog + verification) and ai_usage rows
+- docs/DESIGN.md :: Added Prompt 17D design note on real-dump fixtures, Settings catalog/verification, ai_usage, and timing fix
+- docs/PROGRESS.md :: Updated Status counts to 65 tools / 61 declared, snapshot ID 17D, and Prompt 17D Done row
+- loca/__main__.py :: Wired QuotaGuard/screen consent/backend into SystemWindowsAgent, added --save PATH for --gui-dump-control, and omitted unmeasured phases in Notepad timing line
+- loca/agents/gui_backend.py :: Added FakeGuiBackend.from_fixture(), preserved metadata in FakeGuiBackend.toggle_control(), and added dump_app_controls(save_path=...) confined to tests/fixtures/ui/
+- loca/agents/system_windows.py :: Upgraded open_settings_page() with catalog resolution and optional 6s heading verification; added SAFE read-only ai_usage() tool
+- loca/core/shortlist.py :: Added keyword boost for ai_usage on quota/token/usage/budget/limit queries
+- tests/test_accuracy_9v.py :: Updated expected declaration count from 60 to 61
+- tests/test_audio_display.py :: Added loca/core/settings_pages.py to rapidfuzz import allowlist
+- tests/test_console.py :: Updated Registered Tools assertion from 64 to 65
+- tests/test_crash_9u.py :: Updated ALL_REGISTERED_TOOL_NAMES count assertion from 64 to 65
+- tests/test_prompt_15b.py :: Updated open_settings_page message assertion for new verification wording
+- tests/test_prompt_15c.py :: Updated declaration count to 61 and open_settings_page example assertion
+- tests/test_prompt_16a.py :: Updated expected full declaration count from 60 to 61
+- tests/test_repair_9w.py :: Updated expected declaration count from 60 to 61
+- tests/test_screen_agent.py :: Updated registry count to 65 and declaration count to 61
+- tests/test_system_windows.py :: Updated SystemWindowsAgent tool count to 14 and added SAFE ai_usage assertion
+
+### Deleted
+- none

@@ -328,7 +328,7 @@ def test_declarations_budget_registry_count_and_security_scans():
         lane=LaneConfig(enabled=True),
     )
     reg, _ = create_default_registry(settings, StopFlag(), action_policy=ActionPolicy())
-    assert len(reg.tools()) == 64
+    assert len(reg.tools()) == 65
     spec = reg.get("use_screen")
     assert spec is not None
     assert spec.level == Level.CONTROLLED
@@ -343,7 +343,7 @@ def test_declarations_budget_registry_count_and_security_scans():
         assert hidden in MODEL_EXCLUDED_TOOLS
         assert hidden not in decl_names
         assert reg.get(hidden) is not None
-    assert len(decls) == 60
+    assert len(decls) == 61
     est = QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, decls, "is night light on?")
     assert est <= 5500
 

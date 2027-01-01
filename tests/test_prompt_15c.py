@@ -129,13 +129,13 @@ def test_declarations_updated_and_under_budget():
     )
     orch, *_ = build_app(settings=settings, db=None)
     decls = orch.brain.get_declarations()
-    assert len(decls) == 60
+    assert len(decls) == 61
     est = QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, decls, "open personalization settings")
     assert est <= 5500
     by_name = {d["function"]["name"]: d["function"]["description"] for d in decls}
     assert "opening settings pages" in by_name["run_action"].lower()
-    for slug in ("display", "nightlight", "bluetooth", "sound", "personalization", "windowsupdate"):
-        assert slug in by_name["open_settings_page"]
+    for example in ("date and time", "accounts", "bluetooth", "night light"):
+        assert example in by_name["open_settings_page"]
 
 
 # ---------------------------------------------------------------------------

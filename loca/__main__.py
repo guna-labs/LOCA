@@ -72,7 +72,14 @@ def create_default_registry(
         display_backend=DisplayBackend(),
     )
     registry.register_agent(system_agent)
-    system_windows_agent = SystemWindowsAgent()
+    from loca.utils.consent import ConsentStore
+
+    system_windows_agent = SystemWindowsAgent(
+        quota_guard=quota_guard,
+        screen_control_enabled=bool(settings.brain.screen_control_enabled if hasattr(settings, "brain") else False),
+        consent_store=ConsentStore(),
+        gui_backend=gui_backend,
+    )
     registry.register_agent(system_windows_agent)
     app_agent = AppAgent(stop_flag=stop_flag, settings=settings)
     registry.register_agent(app_agent)
@@ -212,6 +219,10 @@ def build_app(
         else:
             screen_agent.online_check_fn = network_backend.is_online
 
+    sys_win_agent = registry._agents.get("system_windows")
+    if isinstance(sys_win_agent, SystemWindowsAgent) and sys_win_agent._quota_guard is None:
+        sys_win_agent._quota_guard = getattr(brain, "quota", None)
+
     orchestrator = Orchestrator(
         registry=registry,
         policy=policy,
@@ -332,26 +343,48 @@ def _prompt_visual_confirmation(
 
 def _format_timing_line(
     *,
-    open_page_ms: float = 0.0,
-    find_window_ms: float = 0.0,
-    enum_ms: float = 0.0,
-    nodes: int = 0,
-    probe_ms: float = 0.0,
-    probe_controls: int = 0,
-    probe_calls: int = 0,
-    toggle_ms: float = 0.0,
-    verify_ms: float = 0.0,
-    revert_ms: float = 0.0,
-    total_ms: float = 0.0,
+    open_page_ms: float | None = None,
+    find_window_ms: float | None = None,
+    enum_ms: float | None = None,
+    nodes: int | None = None,
+    probe_ms: float | None = None,
+    probe_controls: int | None = None,
+    probe_calls: int | None = None,
+    toggle_ms: float | None = None,
+    verify_ms: float | None = None,
+    revert_ms: float | None = None,
+    total_ms: float | None = None,
+    omit_unmeasured: bool = False,
 ) -> str:
-    """Formats the single phase timing summary line (never raises)."""
+    """Formats the single phase timing summary line (never raises).
+
+    When omit_unmeasured=True, omits None or unmeasured phases instead of printing 0ms.
+    """
     try:
-        return (
-            f"timing: open_page={open_page_ms:.0f}ms find_window={find_window_ms:.0f}ms "
-            f"enumerate={enum_ms:.0f}ms (nodes={int(nodes)}) "
-            f"probe={probe_ms:.0f}ms (controls={int(probe_controls)}, calls={int(probe_calls)}) "
-            f"toggle={toggle_ms:.0f}ms verify={verify_ms:.0f}ms revert={revert_ms:.0f}ms total={total_ms:.0f}ms"
-        )
+        parts: list[str] = []
+
+        def _add(label: str, val: float | None, extra: str = "") -> None:
+            if val is None:
+                return
+            if omit_unmeasured and val <= 0.0 and not extra:
+                return
+            parts.append(f"{label}={val:.0f}ms{extra}")
+
+        _add("open_page", open_page_ms)
+        _add("find_window", find_window_ms)
+        if enum_ms is not None and (not omit_unmeasured or enum_ms > 0.0 or (nodes is not None and nodes > 0)):
+            n_s = f" (nodes={int(nodes)})" if nodes is not None else ""
+            parts.append(f"enumerate={enum_ms:.0f}ms{n_s}")
+        if probe_ms is not None and (not omit_unmeasured or probe_ms > 0.0 or (probe_controls is not None and probe_controls > 0)):
+            c_s = f" (controls={int(probe_controls or 0)}, calls={int(probe_calls or 0)})" if (probe_controls is not None or probe_calls is not None) else ""
+            parts.append(f"probe={probe_ms:.0f}ms{c_s}")
+        _add("toggle", toggle_ms)
+        _add("verify", verify_ms)
+        _add("revert", revert_ms)
+        _add("total", total_ms)
+        if not parts:
+            return "timing: unavailable"
+        return "timing: " + " ".join(parts)
     except Exception:
         return "timing: unavailable"
 
@@ -565,6 +598,7 @@ def run_gui_demo(
         probe_ms=float(getattr(be, "last_probe_ms", 0.0) or 0.0),
         probe_controls=int(getattr(be, "last_probe_controls", 0) or 0),
         probe_calls=int(getattr(be, "last_probe_calls", 0) or 0),
+        omit_unmeasured=True,
     ))
     demo_ok = not failed_any
     if confirm_visual or visual_input_fn is not None:
@@ -930,6 +964,7 @@ def run_gui_dump_control(
     *,
     match: str = "",
     limit: int = 60,
+    save_path: str | None = None,
     backend: Any | None = None,
     consent_store: Any | None = None,
     input_fn: Callable[[str], str] | None = None,
@@ -972,9 +1007,12 @@ def run_gui_dump_control(
     )
     cap = max(1, min(150, int(limit or 60)))
     try:
-        ok, lines = be.dump_app_controls(app_query, match=match, limit=cap)
+        ok, lines = be.dump_app_controls(app_query, match=match, limit=cap, save_path=save_path)
     except TypeError:
-        ok, lines = be.dump_app_controls(app_query)
+        try:
+            ok, lines = be.dump_app_controls(app_query, match=match, limit=cap)
+        except TypeError:
+            ok, lines = be.dump_app_controls(app_query)
     for ln in lines[: cap + 1]:
         emit(ln)
     emit(_format_timing_line(
@@ -1111,8 +1149,11 @@ def main(lock_path: Any | None = None) -> int:
     )
     parser.add_argument(
         "--save",
-        action="store_true",
-        help="With --screen-dump, save the JSON dump to eval/fixtures/screen_settings_display.json.",
+        nargs="?",
+        const="__DEFAULT_SCREEN_SAVE__",
+        default=None,
+        metavar="PATH",
+        help="With --screen-dump, save JSON dump. With --gui-dump-control, save fixture under tests\\fixtures\\ui\\.",
     )
     parser.add_argument(
         "--gui-demo",
@@ -1327,7 +1368,8 @@ def main(lock_path: Any | None = None) -> int:
             if args.gui_demo_toggle is not None:
                 return run_gui_demo_toggle(args.gui_demo_toggle, config, page=args.page, confirm_visual=True)
             if args.gui_dump_control is not None:
-                return run_gui_dump_control(args.gui_dump_control, config, match=args.match, limit=args.limit)
+                save_arg = args.save if (args.save and args.save != "__DEFAULT_SCREEN_SAVE__") else None
+                return run_gui_dump_control(args.gui_dump_control, config, match=args.match, limit=args.limit, save_path=save_arg)
             return run_gui_dump_menu(args.gui_dump_menu, config)
 
         instance_lock = SingleInstanceLock(lock_path=lock_path)

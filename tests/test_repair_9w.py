@@ -208,7 +208,7 @@ def test_system_instruction_has_window_guidance_and_stays_under_budget():
         db=None,
     )
     decls = orch.brain.get_declarations()
-    assert len(decls) == 60
+    assert len(decls) == 61
     assert QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, decls, "is edge opened") <= 5500
 
 
@@ -357,7 +357,7 @@ def test_limited_tool_descriptions_state_limit_and_compact_declarations_include_
         db=None,
     )
     decls = orch.brain.get_declarations()
-    assert len(decls) == 60
+    assert len(decls) == 61
     est_tokens = QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, decls, "is chrome running")
     assert est_tokens <= 5500
 

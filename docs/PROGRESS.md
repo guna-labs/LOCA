@@ -1,10 +1,10 @@
 # LOCA: Project Progress Tracker
 
 ## Status
-- Tool count: 64
-- Declared count: 60
-- Current snapshot ID: 17C
-- Current phase: Prompt 17C (light enumeration, lazy pattern probing, targeted readiness, timing)
+- Tool count: 65
+- Declared count: 61
+- Current snapshot ID: 17D
+- Current phase: Prompt 17D (real-dump fixtures, Settings page catalog with verification, ai_usage tool, timing fix)
 
 ## Prompt Roadmap
 
@@ -65,6 +65,7 @@
 | 17A | Single control enumerator, append-at-end typing, visual confirm | Done | 2027-01-01 | Unified BFS tree walking in `enumerate_controls(max_depth=14, max_nodes=800)`, exposed `ReadWindowResult.all_controls`, preferred `ToggleSwitch` over `EntityItemButton`, enabled verified dual-read value-append (`<= 20,000` chars), added `gui_text_input_method` (`auto`/`unicode`/`vk` via `VkKeyScanW`), and added 30s visual confirmation prompt to demos (`64` tools / `60` declared unchanged) |
 | 17B | Toggle demo uses dump's window finder & readiness diagnostics | Done | 2027-01-01 | Shared `find_app_windows()` and `snapshot_from_enumeration()` across dump and toggle demo (up to 3 windows), replaced 5s/8s waits with single 300ms/15s polling requiring 2 consecutive stable node counts, added `<= 20`-line `DIAGNOSTICS` block with `dump-path check` and `WINDOW MISMATCH` (`64` tools / `60` declared unchanged) |
 | 17C | Light enumeration, lazy pattern probing, timing | Done | 2027-01-01 | Added `enumerate_controls(light=True)` (zero pattern probes) and `probe_patterns()`, lazily probed only matched/selected controls across `read_window`/dump/toggle demo, replaced node-count stability with 2 reads 200ms apart on the chosen toggle, ordered Steps 1-5 with Step 3 always printed and 60s visual confirm AFTER Step 5, and added phase timing line + `ms`/`enum_ms` audit fields (`64` tools / `60` declared unchanged) |
+| 17D | Real-dump fixtures, Settings catalog & verification, ai_usage | Done | 2027-01-01 | Added 3 real-dump UI fixtures + `FakeGuiBackend.from_fixture()` + `--save` under `tests/fixtures/ui/`, 45-page `settings_pages.json` catalog + `rapidfuzz` resolver (score >= 85, margin >= 8) + 6s heading verification, SAFE read-only `ai_usage()` tool + shortlist boost, and omitted unmeasured phases in Notepad timing line (`65` tools / `61` declared) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

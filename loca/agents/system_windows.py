@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from loca.agents.launcher import LaunchError, TARGETS, launch, launch_settings_uri, validate_settings_slug
 from loca.core.models import Agent, Level, ParamSpec, Result, ToolSpec
+from loca.core.settings_pages import _norm as _norm_page_text, resolve_settings_page
 
 # Phrase templates for each of the 12 launcher targets
 TARGET_PHRASES: dict[str, tuple[str, ...]] = {
@@ -77,6 +78,13 @@ class SystemWindowsAgent(Agent):
         self,
         launcher_fn: Callable[..., Any] | None = None,
         settings_uri_launcher_fn: Callable[..., Any] | None = None,
+        quota_guard: Any | None = None,
+        quota_guard_fn: Callable[[], Any] | None = None,
+        screen_control_enabled: bool = False,
+        consent_store: Any | None = None,
+        gui_backend: Any | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+        mono_fn: Callable[[], float] | None = None,
     ) -> None:
         super().__init__(
             name="system_windows",
@@ -84,6 +92,71 @@ class SystemWindowsAgent(Agent):
         )
         self._launcher = launcher_fn or launch
         self._settings_uri_launcher = settings_uri_launcher_fn or launch_settings_uri
+        self._quota_guard = quota_guard
+        self._quota_guard_fn = quota_guard_fn
+        self._screen_control_enabled = bool(screen_control_enabled)
+        self._consent_store = consent_store
+        self._gui_backend = gui_backend
+        self._sleep_fn = sleep_fn
+        self._mono_fn = mono_fn
+
+    def _get_quota_guard(self) -> Any | None:
+        if self._quota_guard is not None:
+            return self._quota_guard
+        if callable(self._quota_guard_fn):
+            return self._quota_guard_fn()
+        return None
+
+    def _verify_settings_heading(self, expected_title: str) -> tuple[str, str]:
+        """Polls up to 6s with light enumeration to verify the Settings page heading/breadcrumb.
+
+        Returns ("verified" | "mismatch" | "unverified", seen_heading).
+        """
+        import time as _time
+
+        if not self._screen_control_enabled or self._gui_backend is None:
+            return "unverified", ""
+        has_consent = False
+        try:
+            has_consent = bool(self._consent_store is not None and self._consent_store.has_screen_consent())
+        except Exception:
+            has_consent = False
+        if not has_consent:
+            return "unverified", ""
+
+        pauser = self._sleep_fn or _time.sleep
+        clock = self._mono_fn or _time.monotonic
+        want = _norm_page_text(expected_title)
+        deadline = clock() + 6.0
+        last_seen = ""
+        while True:
+            try:
+                wins = self._gui_backend.find_app_windows("settings", max_results=1) if hasattr(self._gui_backend, "find_app_windows") else []
+                if wins:
+                    w_info, raw_node = wins[0]
+                    try:
+                        _sid, ctrls = self._gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
+                    except TypeError:
+                        _sid, ctrls = self._gui_backend.snapshot_from_enumeration(w_info, raw_node)
+                    headings = [
+                        str(getattr(c, "name", "") or "").strip()
+                        for c in (ctrls or ())
+                        if str(getattr(c, "control_type", "") or "").lower() in ("text", "heading", "listitem")
+                        and str(getattr(c, "name", "") or "").strip()
+                    ]
+                    for h in headings:
+                        if _norm_page_text(h) == want:
+                            return "verified", h
+                    if headings:
+                        last_seen = headings[-1]
+            except Exception:
+                return "unverified", ""
+            if clock() >= deadline:
+                break
+            pauser(0.3)
+        if last_seen:
+            return "mismatch", last_seen
+        return "unverified", ""
 
     def tools(self) -> list[ToolSpec]:
         """Generates the 12 fixed launcher tools in a loop from TARGETS."""
@@ -131,14 +204,37 @@ class SystemWindowsAgent(Agent):
 
         def _open_settings_page(page: str) -> Result:
             try:
-                clean_slug = validate_settings_slug(page)
-                uri = self._settings_uri_launcher(clean_slug)
-                slug = uri.split(":", 1)[1] if isinstance(uri, str) and ":" in uri else clean_slug
+                res = resolve_settings_page(page)
+                if not res.ok or not res.slug or not res.title:
+                    return Result(ok=False, message=res.error or f"Could not find Settings page '{page}'.", tool="open_settings_page")
+                clean_slug = validate_settings_slug(res.slug)
+                self._settings_uri_launcher(clean_slug)
+                status, seen = self._verify_settings_heading(res.title)
+                if status == "verified":
+                    return Result(
+                        ok=True,
+                        message=f"Opened '{res.title}' settings (verified)",
+                        verified=True,
+                        needs_device_check=False,
+                        tool="open_settings_page",
+                        data={"slug": clean_slug, "title": res.title, "verified": True},
+                    )
+                if status == "mismatch":
+                    return Result(
+                        ok=True,
+                        message=f"Requested '{res.title}' settings; the window shows '{seen}' instead",
+                        verified=False,
+                        needs_device_check=True,
+                        tool="open_settings_page",
+                        data={"slug": clean_slug, "title": res.title, "seen": seen, "verified": False},
+                    )
                 return Result(
                     ok=True,
-                    message=f"Requested the {slug} settings page (needs verification on your device).",
+                    message=f"Requested '{res.title}' settings (could not verify)",
+                    verified=False,
                     needs_device_check=True,
                     tool="open_settings_page",
+                    data={"slug": clean_slug, "title": res.title, "verified": False},
                 )
             except LaunchError as e:
                 return Result(ok=False, message=str(e), tool="open_settings_page")
@@ -149,7 +245,7 @@ class SystemWindowsAgent(Agent):
             ToolSpec(
                 name="open_settings_page",
                 description=(
-                    "Opens a Windows Settings page by slug: display, nightlight, bluetooth, sound, personalization, windowsupdate."
+                    "Opens a Windows Settings page by name or slug (for example 'date and time', 'accounts', 'bluetooth', 'night light')."
                 ),
                 level=Level.SAFE,
                 handler=_open_settings_page,
@@ -158,11 +254,50 @@ class SystemWindowsAgent(Agent):
                     ParamSpec(
                         name="page",
                         type="str",
-                        description="Lowercase ms-settings slug (letters, digits, hyphens, max 40 chars; no scheme or query).",
+                        description="a Windows Settings page name or slug, for example 'date and time', 'accounts', 'bluetooth', 'night light'",
                         required=True,
-                        maximum=40,
+                        maximum=60,
                     ),
                 ),
+                needs_admin=False,
+                phrases=(),
+            )
+        )
+
+        def _ai_usage() -> Result:
+            qg = self._get_quota_guard()
+            if qg is None:
+                return Result(ok=False, message="AI quota tracker is unavailable.", tool="ai_usage")
+            st = qg.get_status()
+            wait_s = int(qg.get_minute_wait_seconds()) if hasattr(qg, "get_minute_wait_seconds") else 0
+            data = {
+                "calls_minute": int(st["calls_minute"]),
+                "max_calls_minute": int(st["max_calls_minute"]),
+                "tokens_minute": int(st["tokens_minute"]),
+                "max_tokens_minute": int(st["max_tokens_minute"]),
+                "calls_today": int(st["calls_today"]),
+                "max_calls_today": int(st["max_calls_today"]),
+                "tokens_today": int(st["tokens_today"]),
+                "max_tokens_today": int(st["max_tokens_today"]),
+                "minute_wait_seconds": wait_s,
+            }
+            msg = (
+                f"AI usage: {data['calls_minute']}/{data['max_calls_minute']} calls and "
+                f"{data['tokens_minute']}/{data['max_tokens_minute']} tokens in the last minute; "
+                f"{data['calls_today']}/{data['max_calls_today']} calls and "
+                f"{data['tokens_today']}/{data['max_tokens_today']} tokens today; "
+                f"minute window frees in {wait_s}s."
+            )
+            return Result(ok=True, message=msg, data=data, verified=True, tool="ai_usage")
+
+        specs.append(
+            ToolSpec(
+                name="ai_usage",
+                description="report how much of the AI call/token budget was used (minute and today)",
+                level=Level.SAFE,
+                handler=_ai_usage,
+                agent=self.name,
+                params=(),
                 needs_admin=False,
                 phrases=(),
             )

@@ -400,7 +400,7 @@ def test_every_registered_tool_real_data_shape_through_brain_and_9c_callback(tmp
     """Drives all 63 registered tools using real agents + fake backends through Orchestrator + 9C callback."""
     import time as _time
     monkeypatch.setattr(_time, "sleep", lambda _s: None)
-    assert len(ALL_REGISTERED_TOOL_NAMES) == 64
+    assert len(ALL_REGISTERED_TOOL_NAMES) == 65
     reg, sf, policy, tool_args = _build_all_62_tools_harness(tmp_path)
     args = tool_args.get(tool_name, {})
     proposed_tool = "run_action" if tool_name in ("run_read_action", "run_change_action") else tool_name

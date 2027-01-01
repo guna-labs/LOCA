@@ -271,5 +271,5 @@ def test_shortlist_includes_use_screen_and_budget_ok(phrase: str):
     assert "use_screen" in names
 
     full_decls = orch.brain.get_declarations()
-    assert len(full_decls) == 60
+    assert len(full_decls) == 61
     assert QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, full_decls, phrase) <= 5500

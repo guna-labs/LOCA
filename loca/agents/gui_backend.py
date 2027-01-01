@@ -2150,8 +2150,24 @@ class GuiBackend:
         *,
         match: str = "",
         limit: int = 60,
+        save_path: str | os.PathLike[str] | None = None,
     ) -> tuple[bool, list[str]]:
         """Read-only diagnostics for controls (default limit 60, max 150); NEVER prints text values."""
+        from pathlib import Path as _Path
+        import json as _json
+
+        save_target: _Path | None = None
+        if save_path is not None and str(save_path).strip():
+            proj_root = _Path(__file__).resolve().parent.parent.parent
+            allowed_dir = (proj_root / "tests" / "fixtures" / "ui").resolve()
+            cand = _Path(save_path)
+            resolved = cand.resolve() if cand.is_absolute() else (proj_root / cand).resolve()
+            try:
+                resolved.relative_to(allowed_dir)
+            except ValueError:
+                return False, [f"Refused: --save path must be under tests\\fixtures\\ui\\ (got '{save_path}')."]
+            save_target = resolved
+
         q = str(app_query or "").strip().lower()
         if not q:
             return False, ["Please specify an app name."]
@@ -2270,18 +2286,48 @@ class GuiBackend:
             probe_controls = 0
             probe_calls = 0
             out: list[str] = []
-            for cid, r_idx in enumerate(selected_indices[:cap], start=1):
+            fixture_nodes: list[dict[str, Any]] = []
+            idx_to_fid: dict[int, int] = {}
+            chosen_indices = selected_indices[:cap]
+            for f_id, r_idx in enumerate(chosen_indices):
+                idx_to_fid[r_idx] = f_id
+            for cid, r_idx in enumerate(chosen_indices, start=1):
                 rec = records[r_idx]
                 st = read_control_state(rec["node"], self._uia)
                 probe_controls += 1
                 probe_calls += int(st.get("probe_calls", 0) or 0)
-                pats_s = ",".join(tuple(st.get("patterns") or ())) or "none"
+                pats_tuple = tuple(st.get("patterns") or ())
+                pats_s = ",".join(pats_tuple) or "none"
                 extra = _fmt_extra(st)
                 out.append(
                     f"id={cid} [{rec['type']}] {rec['name'][:40]!r} aid={rec['aid'][:30]!r} cls={rec['cls'][:30]!r} "
                     f"rect={rec['rect']} off={rec['off']} en={rec['en']} focusable={rec['kf']} focus={rec['focus']} "
                     f"pats={pats_s}{extra}"
                 )
+                if save_target is not None:
+                    # Parse rect string safely back to [l,t,r,b] (NO text values ever saved)
+                    r_list = [0, 0, 0, 0]
+                    rm = re.match(r"^\((-?\d+),(-?\d+),(-?\d+),(-?\d+)\)$", str(rec["rect"]))
+                    if rm:
+                        r_list = [int(rm.group(1)), int(rm.group(2)), int(rm.group(3)), int(rm.group(4))]
+                    p_fid = idx_to_fid.get(rec["parent_idx"])
+                    fixture_nodes.append({
+                        "id": idx_to_fid[r_idx],
+                        "parent": p_fid,
+                        "type": rec["type"],
+                        "name": rec["name"],
+                        "class": rec["cls"],
+                        "aid": rec["aid"],
+                        "patterns": list(pats_tuple),
+                        "state": st.get("toggle_state"),
+                        "rect": r_list,
+                        "enabled": bool(rec["en"]) if rec["en"] is not None else True,
+                    })
+            if save_target is not None:
+                save_target.parent.mkdir(parents=True, exist_ok=True)
+                save_target.write_text(_json.dumps(fixture_nodes, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                out.append(f"Saved fixture: {save_target} ({len(fixture_nodes)} nodes)")
+                out.append("Review the file before committing: it contains control names from your screen.")
             self.last_probe_ms = (_time.perf_counter() - t_probe0) * 1000.0
             self.last_probe_controls = probe_controls
             self.last_probe_calls = probe_calls
@@ -2311,6 +2357,68 @@ class GuiBackend:
 
 class FakeGuiBackend:
     """In-memory fake backend for Prompt 16A/16T tests (zero desktop/COM/mouse/keyboard access)."""
+
+    @classmethod
+    def from_fixture(
+        cls,
+        path: str | os.PathLike[str],
+        *,
+        window: WindowInfo | None = None,
+        target_hwnd: int = 0x1000,
+        fg_hwnd: int = 0x1000,
+        **kwargs: Any,
+    ) -> "FakeGuiBackend":
+        """Builds a FakeGuiBackend desktop from a recorded tests/fixtures/ui/*.json file (no text values)."""
+        import json as _json
+        from pathlib import Path as _Path
+
+        fp = _Path(path)
+        raw_nodes = _json.loads(fp.read_text(encoding="utf-8"))
+        ctrls: list[ControlInfo] = []
+        parent_map: dict[int, int | None] = {}
+        children_map: dict[int, list[int]] = {}
+        for item in raw_nodes:
+            nid = int(item.get("id", len(ctrls)))
+            cid = nid + 1  # 1-based ctrl_id for GuiAction / snapshot consistency
+            p_raw = item.get("parent")
+            parent_map[cid] = (int(p_raw) + 1) if p_raw is not None else None
+            if parent_map[cid] is not None:
+                children_map.setdefault(parent_map[cid], []).append(cid)
+            r = item.get("rect") or [0, 0, 0, 0]
+            rect_t: tuple[int, int, int, int] | None = None
+            if isinstance(r, (list, tuple)) and len(r) == 4 and int(r[2]) > int(r[0]) and int(r[3]) > int(r[1]):
+                rect_t = (int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+            raw_pats = [str(p) for p in (item.get("patterns") or ())]
+            ctrls.append(ControlInfo(
+                control_type=str(item.get("type") or ""),
+                name=str(item.get("name") or ""),
+                enabled=bool(item.get("enabled", True)),
+                toggle_state=str(item["state"]).upper() if item.get("state") is not None else None,
+                ctrl_id=cid,
+                rect=rect_t,
+                automation_id=str(item.get("aid") or ""),
+                class_name=str(item.get("class") or ""),
+                patterns=tuple(raw_pats),
+            ))
+        win = window or WindowInfo(
+            title="Settings",
+            process_name="SystemSettings.exe",
+            window_class="ApplicationFrameWindow",
+            title_visible=True,
+            hwnd=target_hwnd,
+            pid=1000,
+        )
+        inst = cls(
+            windows=[win],
+            controls=ctrls,
+            active_window=win,
+            target_hwnd=win.hwnd or target_hwnd,
+            fg_hwnd=win.hwnd or fg_hwnd,
+            **kwargs,
+        )
+        inst.fixture_parent_map = parent_map
+        inst.fixture_children_map = children_map
+        return inst
 
     def __init__(
         self,
@@ -2709,6 +2817,11 @@ class FakeGuiBackend:
             ctrl_id=ctrl.ctrl_id,
             is_password=ctrl.is_password,
             rect=ctrl.rect,
+            automation_id=ctrl.automation_id,
+            class_name=ctrl.class_name,
+            tree_pos=ctrl.tree_pos,
+            sibling_index=ctrl.sibling_index,
+            patterns=ctrl.patterns,
         )
         self.actions_log.append({"kind": "toggle", "id": control_id, "real": used_real, "after": new_state})
         self._run_hook("toggle", control_id)

@@ -60,7 +60,7 @@ def test_first_call_instruction_and_declaration_token_budget():
     )
     orch, *_ = build_app(settings=settings, db=None)
     decls = orch.brain.get_declarations()
-    assert len(decls) == 60  # 64 registered - 2 internal action - 3 excluded debug/core + run_action
+    assert len(decls) == 61  # 65 registered - 2 internal action - 3 excluded debug/core + run_action
     est_tokens = QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, decls, "is chrome running")
     assert est_tokens <= 5500
 

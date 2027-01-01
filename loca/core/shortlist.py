@@ -54,6 +54,9 @@ def _score_tool(query_norm: str, query_tokens: set[str], name: str, desc: str, p
     return (0.45 * s_token) + (0.35 * s_phrase) + (0.20 * s_name) + (overlap_name * 25.0) + (overlap_phrase * 8.0)
 
 
+_AI_USAGE_TOKENS: frozenset[str] = frozenset({"quota", "token", "tokens", "usage", "budget", "limit", "limits"})
+
+
 def shortlist(
     sentence: str,
     registry_specs: Sequence[Any],
@@ -107,6 +110,12 @@ def shortlist(
         if "open_settings_page" not in selected_set and len(selected_names) < limit:
             selected_names.append("open_settings_page")
             selected_set.add("open_settings_page")
+
+    # 2c. AI usage boost: always include ai_usage for quota/token/budget questions
+    if (query_tokens & _AI_USAGE_TOKENS) and "ai_usage" in by_name:
+        if "ai_usage" not in selected_set and len(selected_names) < limit:
+            selected_names.append("ai_usage")
+            selected_set.add("ai_usage")
 
     # 3. Rank remaining tools with rapidfuzz + small recent-session boost
     scored: list[tuple[float, int, str]] = []

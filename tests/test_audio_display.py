@@ -471,8 +471,8 @@ def test_library_import_confinement():
             pytest.fail(f"socket imported outside network_backend.py: {rel_path}")
         if "urllib" in content and rel_path != "loca/core/llm_client.py":
             pytest.fail(f"urllib imported outside llm_client.py: {rel_path}")
-        if "rapidfuzz" in content and rel_path not in ("loca/core/parser.py", "loca/agents/app_index.py", "loca/core/shortlist.py"):
-            pytest.fail(f"rapidfuzz imported outside parser.py, app_index.py, and shortlist.py: {rel_path}")
+        if "rapidfuzz" in content and rel_path not in ("loca/core/parser.py", "loca/agents/app_index.py", "loca/core/shortlist.py", "loca/core/settings_pages.py"):
+            pytest.fail(f"rapidfuzz imported outside parser.py, app_index.py, shortlist.py, and settings_pages.py: {rel_path}")
         if "pythoncom" in content and rel_path != "loca/agents/display_backend.py":
             pytest.fail(f"pythoncom imported outside display_backend.py: {rel_path}")
         if "pywintypes" in content:
