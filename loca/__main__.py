@@ -610,16 +610,75 @@ def run_gui_demo_toggle(
         return 1
 
     start_t = clock()
-    deadline = start_t + 8.0
-    read_res = None
+    deadline = start_t + 15.0
+    snap_id = 0
+    selected_win: Any = None
+    last_controls: list[Any] = []
     toggle_matches: list[Any] = []
     want_norm = normalize_control_name(toggle_name)
+    polls = 0
+    first_node_count: int | None = None
+    last_node_count = 0
+    prev_node_count: int | None = None
+    win_diags: list[dict[str, Any]] = []
+    considered_hwnds: set[int] = set()
+
+    def _summarize_controls(w_obj: Any, ctrls: list[Any]) -> dict[str, Any]:
+        from collections import Counter
+
+        type_counts = Counter(str(getattr(c, "control_type", "") or "Unknown") for c in ctrls)
+        name_hits = sum(1 for c in ctrls if want_norm and want_norm in normalize_control_name(c.name))
+        tgl_hits = sum(
+            1 for c in ctrls
+            if "TogglePattern" in tuple(getattr(c, "patterns", ()) or ())
+            or str(getattr(c, "toggle_state", "") or "").upper() in ("ON", "OFF")
+        )
+        return {
+            "win": w_obj,
+            "node_count": len(ctrls),
+            "top_types": type_counts.most_common(6),
+            "name_hits": name_hits,
+            "tgl_hits": tgl_hits,
+        }
+
     while True:
-        read_res = be.read_window("Settings", goal=toggle_name)
-        if read_res.ok:
-            pool = tuple(getattr(read_res, "all_controls", ()) or ()) or tuple(read_res.controls or ())
+        polls += 1
+        found_wins = be.find_app_windows("settings", max_results=3) if hasattr(be, "find_app_windows") else []
+        chosen_win = None
+        chosen_snap = 0
+        chosen_ctrls: list[Any] = []
+        poll_diags: list[dict[str, Any]] = []
+
+        for w_info, raw_node in found_wins:
+            w_hwnd = int(getattr(w_info, "hwnd", 0) or 0)
+            considered_hwnds.add(w_hwnd)
+            if hasattr(be, "snapshot_from_enumeration"):
+                s_id, ctrls = be.snapshot_from_enumeration(w_info, raw_node)
+            else:
+                rr = be.read_window("Settings", goal=toggle_name)
+                s_id = rr.snapshot_id
+                ctrls = list(tuple(getattr(rr, "all_controls", ()) or ()) or tuple(rr.controls or ()))
+            d = _summarize_controls(w_info, ctrls)
+            poll_diags.append(d)
+            if chosen_win is None or (d["name_hits"] > 0 and not any(x.get("name_hits", 0) > 0 for x in poll_diags[:-1])):
+                chosen_win = w_info
+                chosen_snap = s_id
+                chosen_ctrls = ctrls
+
+        win_diags = poll_diags
+        selected_win = chosen_win
+        snap_id = chosen_snap
+        last_controls = chosen_ctrls
+        cur_node_count = len(chosen_ctrls)
+        if first_node_count is None:
+            first_node_count = cur_node_count
+        last_node_count = cur_node_count
+        is_stable = (prev_node_count is not None and cur_node_count == prev_node_count)
+        prev_node_count = cur_node_count
+
+        if chosen_win is not None and is_stable:
             found_now: list[Any] = []
-            for c in pool:
+            for c in chosen_ctrls:
                 if c.ctrl_id is None:
                     continue
                 st = be.read_control_state(c.ctrl_id) if hasattr(be, "read_control_state") else {}
@@ -630,24 +689,56 @@ def run_gui_demo_toggle(
                 if normalize_control_name(c.name) == want_norm and has_toggle and tstate in ("ON", "OFF"):
                     found_now.append(c)
             if found_now:
-                # Prefer ToggleSwitch class when present among TogglePattern controls
                 ts_only = [c for c in found_now if "toggleswitch" in (getattr(c, "class_name", "") or "").lower()]
                 toggle_matches = ts_only if len(ts_only) == 1 else found_now
                 break
         if clock() >= deadline:
             break
-        pauser(0.25)
+        pauser(0.3)
 
     waited_s = max(0.0, clock() - start_t)
-    emit(f"Step 2 (wait for Settings state): waited={waited_s:.2f}s")
-    if read_res is None or not read_res.ok:
+    emit(f"Step 2 (wait for Settings state): waited={waited_s:.2f}s polls={polls}")
+
+    def _emit_diagnostics() -> None:
+        lines: list[str] = ["DIAGNOSTICS:"]
+        for d in win_diags[:3]:
+            w = d["win"]
+            t_str = w.title if getattr(w, "title_visible", False) else "(hidden)"
+            types_s = ",".join(f"{k}:{v}" for k, v in d["top_types"]) or "none"
+            lines.append(
+                f"  win={w.process_name} hwnd=0x{int(getattr(w, 'hwnd', 0) or 0):x} pid={int(getattr(w, 'pid', 0) or 0)} "
+                f"title={t_str!r} nodes={d['node_count']}"
+            )
+            lines.append(f"  types=[{types_s}] match_count={d['name_hits']} toggles={d['tgl_hits']}")
+        lines.append(f"  polls={polls} first_nodes={first_node_count or 0} last_nodes={last_node_count}")
+        dump_override = getattr(be, "dump_finder_override", None)
+        dump_wins = dump_override("settings") if callable(dump_override) else (
+            be.find_app_windows("settings", max_results=1) if hasattr(be, "find_app_windows") else []
+        )
+        if dump_wins:
+            dw, dnode = dump_wins[0]
+            dhwnd = int(getattr(dw, "hwnd", 0) or 0)
+            if hasattr(be, "snapshot_from_enumeration"):
+                _dsid, dctrls = be.snapshot_from_enumeration(dw, dnode)
+            else:
+                dctrls = last_controls
+            dm_count = sum(1 for c in dctrls if want_norm and want_norm in normalize_control_name(c.name))
+            lines.append(f"  dump-path check: hwnd=0x{dhwnd:x} match_count={dm_count}")
+            if considered_hwnds and dhwnd not in considered_hwnds:
+                lines.append("  WINDOW MISMATCH")
+        else:
+            lines.append("  dump-path check: no window found")
+        for ln in lines[:20]:
+            emit(ln)
+
+    if selected_win is None:
         emit("FAIL: Settings window not found")
+        _emit_diagnostics()
         return 1
 
     def _emit_candidates() -> None:
         want_c = normalize_control_name(toggle_name)
-        pool_c = tuple(getattr(read_res, "all_controls", ()) or ()) or tuple(read_res.controls or ())
-        matches = [c for c in pool_c if want_c and want_c in normalize_control_name(c.name)]
+        matches = [c for c in last_controls if want_c and want_c in normalize_control_name(c.name)]
         emit("CANDIDATES:")
         if not matches:
             emit("  (none)")
@@ -667,24 +758,25 @@ def run_gui_demo_toggle(
     if len(toggle_matches) == 0:
         emit("FAIL: cannot read state")
         _emit_candidates()
+        _emit_diagnostics()
         return 1
     if len(toggle_matches) > 1:
         emit(f"FAIL: ambiguous ({len(toggle_matches)} matching toggle controls for '{toggle_name}')")
         _emit_candidates()
+        _emit_diagnostics()
         return 1
     toggle_ctrl = toggle_matches[0]
 
     before_state = str(toggle_ctrl.toggle_state).upper()
-    win_obj = be.get_snapshot_window(read_res.snapshot_id) if hasattr(be, "get_snapshot_window") else None
-    t_hwnd = int(getattr(win_obj, "hwnd", 0) or 0)
-    t_pid = int(getattr(win_obj, "pid", 0) or 0)
+    t_hwnd = int(getattr(selected_win, "hwnd", 0) or 0)
+    t_pid = int(getattr(selected_win, "pid", 0) or 0)
     did_flip = False
     ok_demo = False
     executor.begin_request()
     try:
         try:
             r1 = executor.execute(
-                GuiAction(kind="toggle", snapshot_id=read_res.snapshot_id, control_id=toggle_ctrl.ctrl_id)
+                GuiAction(kind="toggle", snapshot_id=snap_id, control_id=toggle_ctrl.ctrl_id)
             )
         except Exception as exc:
             did_flip = True
@@ -725,7 +817,7 @@ def run_gui_demo_toggle(
         if did_flip or not ok_demo:
             try:
                 rev = executor.execute(
-                    GuiAction(kind="toggle", snapshot_id=read_res.snapshot_id, control_id=toggle_ctrl.ctrl_id)
+                    GuiAction(kind="toggle", snapshot_id=snap_id, control_id=toggle_ctrl.ctrl_id)
                 )
                 rev_st = be.read_control_state(toggle_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
                 final_state = str(rev_st.get("toggle_state") or "UNKNOWN").upper()

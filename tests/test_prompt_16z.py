@@ -153,7 +153,7 @@ def test_toggle_demo_waits_for_state_bearing_control_and_times_out_after_8s(tmp_
     store = ConsentStore(tmp_path / "consent.json")
     store.grant_gui_consent()
 
-    # 1. First poll empty, second poll populated -> succeeds
+    # 1. First poll empty, then populated (requires 2 consecutive stable polls) -> succeeds
     be = FakeGuiBackend(
         windows=[win],
         controls=[ControlInfo("Button", "Night light", True, ctrl_id=1, patterns=("TogglePattern",), toggle_state="OFF")],
@@ -161,17 +161,17 @@ def test_toggle_demo_waits_for_state_bearing_control_and_times_out_after_8s(tmp_
         target_hwnd=0x778,
         fg_hwnd=0x778,
     )
-    orig_rw = be.read_window
+    orig_enum = be.snapshot_from_enumeration
     calls = [0]
 
-    def _delayed_rw(title, goal=""):
+    def _delayed_enum(w_info, raw_node, max_depth=14, max_nodes=800):
         calls[0] += 1
-        res = orig_rw(title, goal=goal)
         if calls[0] == 1:
-            return SimpleNamespace(ok=True, controls=(), snapshot_id=res.snapshot_id)
-        return res
+            be.current_snapshot_id += 1
+            return be.current_snapshot_id, []
+        return orig_enum(w_info, raw_node, max_depth=max_depth, max_nodes=max_nodes)
 
-    be.read_window = _delayed_rw  # type: ignore[method-assign]
+    be.snapshot_from_enumeration = _delayed_enum  # type: ignore[method-assign]
     outs: list[str] = []
     now = [0.0]
     rc = main_mod.run_gui_demo_toggle(
@@ -179,10 +179,10 @@ def test_toggle_demo_waits_for_state_bearing_control_and_times_out_after_8s(tmp_
         output_fn=outs.append, sleep_fn=lambda s: now.__setitem__(0, now[0] + s), mono_fn=lambda: now[0],
         audit_log_path=tmp_path / "delay.jsonl",
     )
-    assert rc == 0 and calls[0] == 2
-    assert any("waited=0.25s" in ln for ln in outs)
+    assert rc == 0 and calls[0] == 3
+    assert any("waited=0.60s" in ln for ln in outs)
 
-    # 2. Never populated within 8s -> FAIL + CANDIDATES
+    # 2. Never populated within 15s -> FAIL + CANDIDATES
     be_empty = FakeGuiBackend(
         windows=[win],
         controls=[ControlInfo("Button", "Night light", True, ctrl_id=1, patterns=("InvokePattern",), toggle_state=None)],
@@ -197,7 +197,7 @@ def test_toggle_demo_waits_for_state_bearing_control_and_times_out_after_8s(tmp_
         output_fn=outs2.append, sleep_fn=lambda s: now2.__setitem__(0, now2[0] + s), mono_fn=lambda: now2[0],
         audit_log_path=tmp_path / "empty.jsonl",
     )
-    assert rc2 == 1 and now2[0] >= 8.0
+    assert rc2 == 1 and now2[0] >= 15.0
     assert any("CANDIDATES:" in ln for ln in outs2)
 
 

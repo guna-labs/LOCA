@@ -2410,3 +2410,19 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17B: Toggle demo uses dump's window finder, readiness polling, diagnostics (2027-01-01)
+
+### Created
+- tests/test_prompt_17b.py :: Added 6 tests covering shared find_app_windows/snapshot_from_enumeration parity, picking populated window among two Settings windows, 4 empty polls + 2 consecutive stable polls, 15s timeout diagnostics with WINDOW MISMATCH, invoke-only/ambiguous failure blocks, and per-poll re-enumeration
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 17B design note on shared window finder, 300ms/15s readiness polling with 2-poll stability, and <=20-line DIAGNOSTICS block
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17B and added Prompt 17B Done row (64 tools / 60 declared unchanged)
+- loca/__main__.py :: Routed run_gui_demo_toggle() through find_app_windows(max_results=3) and snapshot_from_enumeration() with single 300ms/15s stability polling loop and <=20-line DIAGNOSTICS block including dump-path check and WINDOW MISMATCH
+- loca/agents/gui_backend.py :: Added find_app_windows() and snapshot_from_enumeration() shared by dump_app_controls() and run_gui_demo_toggle(), plus FakeGuiBackend parity
+- tests/test_prompt_16z.py :: Updated delayed-poll test to mock snapshot_from_enumeration() and expect 2 consecutive stable polls / 15s timeout
+
+### Deleted
+- none

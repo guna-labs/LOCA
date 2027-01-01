@@ -1923,6 +1923,98 @@ class GuiBackend:
         txt, _diag = self.read_control_text_with_diag(control_id)
         return txt
 
+    def find_app_windows(self, app_query: str, *, max_results: int = 3) -> list[tuple[WindowInfo, Any]]:
+        """Single canonical window finder shared by dump_app_controls and run_gui_demo_toggle."""
+        q = str(app_query or "").strip().lower()
+        if not q:
+            return []
+        cap = max(1, int(max_results or 3))
+
+        def _do() -> list[tuple[WindowInfo, Any]]:
+            matches: list[tuple[WindowInfo, Any]] = []
+            for ctrl, raw_title, proc_name, cls_name, pid in self._get_top_level_candidates():
+                if self.is_blocked_app(proc_name, raw_title, cls_name):
+                    continue
+                allowed = self.is_title_allowed(proc_name, raw_title, cls_name)
+                if q in proc_name.lower() or (allowed and q in raw_title.lower()):
+                    win_hwnd, win_pid = resolve_top_level_identity(ctrl, fallback_win=ctrl)
+                    if win_pid == 0 and pid:
+                        win_pid = int(pid or 0)
+                    win_info = WindowInfo(
+                        title=raw_title if allowed else HIDDEN_TITLE,
+                        process_name=proc_name,
+                        window_class=cls_name,
+                        title_visible=allowed,
+                        hwnd=win_hwnd,
+                        pid=win_pid,
+                        identity_unknown=(win_hwnd <= 0 or win_pid <= 0),
+                    )
+                    matches.append((win_info, ctrl))
+                    if len(matches) >= cap:
+                        break
+            return matches
+
+        return self._run_in_uia_context(_do)
+
+    def snapshot_from_enumeration(
+        self,
+        win_info: WindowInfo,
+        raw_node: Any,
+        *,
+        max_depth: int = DEFAULT_ENUMERATE_MAX_DEPTH,
+        max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
+    ) -> tuple[int, list[ControlInfo]]:
+        """Freshly enumerates raw_node via enumerate_controls() and stores ALL controls in the snapshot."""
+
+        def _do() -> tuple[int, list[ControlInfo]]:
+            enum_items = enumerate_controls(
+                raw_node,
+                max_depth=max_depth,
+                max_nodes=max_nodes,
+                uia_mod=self._uia,
+            )
+            controls: list[ControlInfo] = []
+            ctrl_map: dict[int, tuple[ControlInfo, Any]] = {}
+            sig_seen: dict[tuple[str, str, str, str], int] = {}
+            for pos, item in enumerate(enum_items[1:]):  # skip root window node
+                node = item["node"]
+                info, _is_named = self._extract_control_info(node)
+                if info is None:
+                    continue
+                cid = len(controls) + 1
+                sig = (
+                    info.control_type.strip().lower(),
+                    info.class_name.strip(),
+                    info.name.strip(),
+                    info.automation_id.strip(),
+                )
+                sib_idx = sig_seen.get(sig, 0)
+                sig_seen[sig] = sib_idx + 1
+                numbered = ControlInfo(
+                    control_type=info.control_type,
+                    name=info.name,
+                    enabled=info.enabled,
+                    toggle_state=info.toggle_state,
+                    checked=info.checked,
+                    selected=info.selected,
+                    ctrl_id=cid,
+                    is_password=info.is_password,
+                    rect=info.rect,
+                    automation_id=info.automation_id,
+                    class_name=info.class_name,
+                    tree_pos=pos,
+                    sibling_index=sib_idx,
+                    patterns=info.patterns,
+                )
+                controls.append(numbered)
+                ctrl_map[cid] = (numbered, node)
+            self.current_snapshot_id = getattr(self, "current_snapshot_id", 0) + 1
+            snap_id = self.current_snapshot_id
+            self._snapshots = {snap_id: (win_info, ctrl_map)}
+            return snap_id, controls
+
+        return self._run_in_uia_context(_do)
+
     def dump_app_controls(
         self,
         app_query: str,
@@ -1936,13 +2028,10 @@ class GuiBackend:
             return False, ["Please specify an app name."]
         cap = max(1, min(150, int(limit or 60)))
         match_low = str(match or "").strip().lower()
-        wins = self.list_windows()
-        matched = next(
-            (w for w in wins if q in w.process_name.lower() or (w.title_visible and q in w.title.lower())),
-            None,
-        )
-        if matched is None:
+        found_wins = self.find_app_windows(app_query, max_results=1)
+        if not found_wins:
             return False, [f"No visible allowed window found matching '{app_query}'."]
+        matched, win_node_found = found_wins[0]
         if self.is_blocked_app(matched.process_name, matched.title, matched.window_class):
             return False, [f"Refused: '{matched.process_name}' is a blocked app."]
 
@@ -1967,17 +2056,7 @@ class GuiBackend:
             return (" " + " ".join(parts)) if parts else ""
 
         def _do_dump() -> list[str]:
-            try:
-                root = self._uia.GetRootControl()
-                win_node = next(
-                    (
-                        w for w in (root.GetChildren() or [])
-                        if (w.Name or "").strip() == matched.title
-                    ),
-                    None,
-                )
-            except Exception as exc:
-                return [f"Could not inspect window tree: {type(exc).__name__}: {exc}"]
+            win_node = win_node_found
             if win_node is None:
                 return ["Window node not found in UIA tree."]
 
@@ -2324,6 +2403,41 @@ class FakeGuiBackend:
 
     def list_windows(self) -> list[WindowInfo]:
         return list(self.windows)
+
+    def find_app_windows(self, app_query: str, *, max_results: int = 3) -> list[tuple[WindowInfo, Any]]:
+        q = str(app_query or "").strip().lower()
+        if not q:
+            return []
+        cap = max(1, int(max_results or 3))
+        out: list[tuple[WindowInfo, Any]] = []
+        pool = self.windows if self.windows else [self.active_window]
+        for w in pool:
+            if self._is_proc_blocked(w.process_name):
+                continue
+            if q in w.process_name.lower() or (w.title_visible and q in w.title.lower()):
+                out.append((w, w))
+                if len(out) >= cap:
+                    break
+        return out
+
+    def snapshot_from_enumeration(
+        self,
+        win_info: WindowInfo,
+        raw_node: Any,
+        *,
+        max_depth: int = DEFAULT_ENUMERATE_MAX_DEPTH,
+        max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
+    ) -> tuple[int, list[ControlInfo]]:
+        self.current_snapshot_id += 1
+        self.active_window = win_info
+        wmap = getattr(self, "window_controls_map", None)
+        if wmap is not None and win_info.hwnd in wmap:
+            self.controls = {
+                (c.ctrl_id if c.ctrl_id is not None else i): c
+                for i, c in enumerate(wmap[win_info.hwnd], start=1)
+            }
+        self.enum_calls = int(getattr(self, "enum_calls", 0)) + 1
+        return self.current_snapshot_id, list(self.controls.values())
 
     def read_window(self, title_contains: str, goal: str = "") -> ReadWindowResult:
         self.current_snapshot_id += 1
