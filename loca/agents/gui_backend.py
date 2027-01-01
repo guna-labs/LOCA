@@ -186,17 +186,21 @@ KEY_VK_SEQUENCES: dict[str, tuple[tuple[str, ...], str]] = {
 }
 
 
-SUPPORTED_PATTERN_NAMES: tuple[str, ...] = (
-    "TextPattern",
-    "ValuePattern",
-    "InvokePattern",
-    "TogglePattern",
-    "ScrollPattern",
-)
+def all_pattern_names(uia_mod: Any = None) -> tuple[str, ...]:
+    """Returns every *Pattern integer id exposed by the installed uiautomation PatternId enum."""
+    mod = uia_mod if uia_mod is not None else auto
+    pat_ids = getattr(mod, "PatternId", None)
+    if pat_ids is None:
+        return ()
+    names = sorted(k for k, v in vars(pat_ids).items() if k.endswith("Pattern") and isinstance(v, int))
+    return tuple(names)
+
+
+SUPPORTED_PATTERN_NAMES: tuple[str, ...] = all_pattern_names(auto)
 
 
 def supported_patterns(control: Any, uia_mod: Any = None) -> set[str]:
-    """Single shared pattern-detection function built strictly on GetPattern(PatternId.X)."""
+    """Probes EVERY PatternId exposed by uiautomation via GetPattern(pid). Nothing cached."""
     if control is None or not hasattr(control, "GetPattern"):
         return set()
     mod = uia_mod if uia_mod is not None else auto
@@ -204,7 +208,7 @@ def supported_patterns(control: Any, uia_mod: Any = None) -> set[str]:
     if pat_ids is None:
         return set()
     found: set[str] = set()
-    for pname in SUPPORTED_PATTERN_NAMES:
+    for pname in all_pattern_names(mod):
         pid = getattr(pat_ids, pname, None)
         if pid is None:
             continue
@@ -214,6 +218,132 @@ def supported_patterns(control: Any, uia_mod: Any = None) -> set[str]:
         except Exception:
             continue
     return found
+
+
+_EXPAND_STATE_LABELS = {0: "Collapsed", 1: "Expanded", 2: "PartiallyExpanded", 3: "LeafNode"}
+
+
+def read_control_state(control: Any, uia_mod: Any = None) -> dict[str, Any]:
+    """Single canonical state reader used by read_window, verification, toggle demo, and dump.
+
+    Returns pattern names, numeric values, and flags ONLY (never text values).
+    """
+    mod = uia_mod if uia_mod is not None else auto
+    pat_ids = getattr(mod, "PatternId", None)
+    pats = supported_patterns(control, mod)
+    state: dict[str, Any] = {
+        "patterns": tuple(sorted(pats)),
+        "toggle_state": None,
+        "range_value": None,
+        "range_min": None,
+        "range_max": None,
+        "expand_state": None,
+        "selected": None,
+        "read_only": None,
+        "value_length": -1,
+    }
+    if control is None:
+        return state
+
+    def _get_pat(pname: str) -> Any:
+        if pat_ids is None:
+            return None
+        pid = getattr(pat_ids, pname, None)
+        if pid is None:
+            return None
+        try:
+            return control.GetPattern(pid)
+        except Exception:
+            return None
+
+    # Toggle state (check GetPattern first, fall back to 13R's GetTogglePattern)
+    pre_toggle = None
+    try:
+        pre_toggle = getattr(control, "toggle_state", None)
+    except Exception:
+        pre_toggle = None
+    if pre_toggle is not None:
+        state["toggle_state"] = _toggle_state_label(pre_toggle)
+    else:
+        tp = _get_pat("TogglePattern") if "TogglePattern" in pats else None
+        if tp is None and callable(getattr(control, "GetTogglePattern", None)):
+            try:
+                tp = control.GetTogglePattern()
+            except Exception:
+                tp = None
+        if tp is not None:
+            try:
+                state["toggle_state"] = _toggle_state_label(getattr(tp, "ToggleState", None))
+            except Exception:
+                pass
+
+    # RangeValue (numeric value and bounds only)
+    if "RangeValuePattern" in pats:
+        rp = _get_pat("RangeValuePattern")
+        if rp is not None:
+            try:
+                state["range_value"] = getattr(rp, "Value", None)
+                state["range_min"] = getattr(rp, "Minimum", None)
+                state["range_max"] = getattr(rp, "Maximum", None)
+            except Exception:
+                pass
+
+    # ExpandCollapse state
+    if "ExpandCollapsePattern" in pats:
+        ep = _get_pat("ExpandCollapsePattern")
+        if ep is not None:
+            try:
+                raw_ec = getattr(ep, "ExpandCollapseState", None)
+                state["expand_state"] = _EXPAND_STATE_LABELS.get(raw_ec, str(raw_ec)) if raw_ec is not None else None
+            except Exception:
+                pass
+
+    # SelectionItem flag
+    pre_sel = None
+    try:
+        pre_sel = getattr(control, "selected", None)
+    except Exception:
+        pre_sel = None
+    if pre_sel is not None:
+        state["selected"] = bool(pre_sel)
+    else:
+        sp = _get_pat("SelectionItemPattern") if "SelectionItemPattern" in pats else None
+        if sp is None and callable(getattr(control, "GetSelectionItemPattern", None)):
+            try:
+                sp = control.GetSelectionItemPattern()
+            except Exception:
+                sp = None
+        if sp is not None:
+            try:
+                state["selected"] = bool(getattr(sp, "IsSelected", False))
+            except Exception:
+                pass
+
+    # Value IsReadOnly flag + length only (never text content)
+    if "ValuePattern" in pats:
+        vp = _get_pat("ValuePattern")
+        if vp is not None:
+            try:
+                state["read_only"] = bool(getattr(vp, "IsReadOnly", False))
+            except Exception:
+                pass
+            try:
+                val = getattr(vp, "Value", None)
+                if val is not None:
+                    state["value_length"] = len(str(val))
+            except Exception:
+                pass
+    if state["value_length"] < 0 and "TextPattern" in pats:
+        txp = _get_pat("TextPattern")
+        if txp is not None:
+            try:
+                doc = txp.DocumentRange.GetText(-1)
+                if doc is not None:
+                    state["value_length"] = len(str(doc))
+            except Exception:
+                pass
+
+    return state
 
 
 def encode_utf16_units(text: str) -> list[int]:
@@ -676,38 +806,14 @@ class GuiBackend:
         name_cut = raw_name[:MAX_CONTROL_NAME_CHARS]
         enabled = bool(self._safe_prop(node, "IsEnabled", True))
 
-        # Toggle detection uses Toggle capability regardless of ControlType
-        toggle_state: str | None = None
-        pre_toggle = self._safe_prop(node, "toggle_state", None)
-        if pre_toggle is not None:
-            toggle_state = _toggle_state_label(pre_toggle)
-        else:
-            get_tp = getattr(node, "GetTogglePattern", None)
-            if callable(get_tp):
-                try:
-                    tp = get_tp()
-                    if tp is not None:
-                        toggle_state = _toggle_state_label(getattr(tp, "ToggleState", None))
-                except Exception:
-                    pass
-
+        # Single canonical state reader for toggle, selection, and all probed patterns
+        st = read_control_state(node, self._uia)
+        toggle_state = st.get("toggle_state")
+        selected = st.get("selected")
         checked: bool | None = None
-        selected: bool | None = None
         pre_checked = self._safe_prop(node, "checked", None)
         if pre_checked is not None:
             checked = bool(pre_checked)
-        pre_selected = self._safe_prop(node, "selected", None)
-        if pre_selected is not None:
-            selected = bool(pre_selected)
-        else:
-            get_sel = getattr(node, "GetSelectionItemPattern", None)
-            if callable(get_sel):
-                try:
-                    sp = get_sel()
-                    if sp is not None:
-                        selected = bool(getattr(sp, "IsSelected", False))
-                except Exception:
-                    pass
 
         aid = str(self._safe_prop(node, "AutomationId", "") or "").strip()
         cls_name = str(self._safe_prop(node, "ClassName", "") or "").strip()
@@ -723,7 +829,7 @@ class GuiBackend:
                     rect_val = (left, top, right, bottom)
         except Exception:
             rect_val = None
-        pats = tuple(sorted(supported_patterns(node, self._uia)))
+        pats = tuple(st.get("patterns") or ())
 
         return (
             ControlInfo(
@@ -1113,20 +1219,20 @@ class GuiBackend:
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             return {"exists": False}
-        val_len = 0
-        if node is not None:
-            try:
-                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
-                if vp is not None:
-                    v = vp.Value or ""
-                    val_len = len(v)
-            except Exception:
-                val_len = 0
+        st = read_control_state(node, self._uia) if node is not None else {}
+        val_len = st.get("value_length", -1)
         return {
             "exists": True,
             "name": ctrl.name,
-            "toggle_state": ctrl.toggle_state,
-            "value_length": val_len,
+            "toggle_state": st.get("toggle_state") if st.get("toggle_state") is not None else ctrl.toggle_state,
+            "value_length": val_len if val_len >= 0 else 0,
+            "patterns": st.get("patterns") or ctrl.patterns,
+            "range_value": st.get("range_value"),
+            "range_min": st.get("range_min"),
+            "range_max": st.get("range_max"),
+            "expand_state": st.get("expand_state"),
+            "selected": st.get("selected"),
+            "read_only": st.get("read_only"),
         }
 
     def _run_pattern_or_raise(self, control_id: int | None, pattern_name: str, action_fn: Callable[[Any], None]) -> bool:
@@ -1261,6 +1367,7 @@ class GuiBackend:
         *,
         stop_flag: Any = None,
         force_mouse: bool = False,
+        keys_only: bool = False,
     ) -> tuple[bool, bool, str]:
         import time as _time
 
@@ -1275,9 +1382,10 @@ class GuiBackend:
 
         before_text, _before_diag = self.read_control_text_with_diag(control_id)
         tried_value = False
-        # 1. Auto mode: SetValue allowed ONLY when control is confirmed EMPTY (len == 0), enabled, non-read-only, non-password
+        # 1. Auto mode (unless keys_only): SetValue allowed ONLY when confirmed EMPTY (len == 0), enabled, non-read-only, non-password
         if (
-            not force_mouse
+            not keys_only
+            and not force_mouse
             and before_text == ""
             and getattr(ctrl, "enabled", True)
             and not getattr(ctrl, "is_password", False)
@@ -1297,10 +1405,13 @@ class GuiBackend:
                 except Exception:
                     pass
 
-        # 2. Fallback (or mouse mode): foreground guard, focus+verify HasKeyboardFocus, SendInput unicode, wait 200ms, read back
+        # 2. Keys path: foreground guard, re-resolve inside HWND, SetFocus + poll HasKeyboardFocus (<= 1s),
+        #    SendInput unicode, wait 300ms, read back up to 5 times 200ms apart.
         fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
         if not fg_ok:
             return False, False, fg_reason
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        focused_before = True
         if force_mouse:
             ready_ok, center, ready_msg = self.wait_control_ready(control_id)
             if not ready_ok or center is None:
@@ -1313,22 +1424,54 @@ class GuiBackend:
                 node.SetFocus()
             except Exception:
                 pass
-            if hasattr(node, "HasKeyboardFocus") and not bool(getattr(node, "HasKeyboardFocus", True)):
-                return False, False, "Control did not receive keyboard focus (zero key events sent)."
+            if hasattr(node, "HasKeyboardFocus"):
+                focus_deadline = _time.monotonic() + 1.0
+                focused_before = False
+                while True:
+                    try:
+                        if bool(getattr(node, "HasKeyboardFocus", False)):
+                            focused_before = True
+                            break
+                    except Exception:
+                        pass
+                    if _time.monotonic() >= focus_deadline:
+                        break
+                    _time.sleep(0.1)
+                if not focused_before:
+                    return False, False, "control did not take focus"
         if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
             return False, True, "Typing stopped by user."
+        events_sent = len(encode_utf16_units(txt)) * 2
         try:
             _send_unicode_text_win32(txt)
-            _time.sleep(0.2)
-            rb, rb_diag = self.read_control_text_with_diag(control_id)
-            rb_len = len(rb) if rb is not None else -1
+            _time.sleep(0.3)
             expected = (before_text or "") + txt
-            if rb is not None and rb != before_text and rb == expected:
-                return True, True, f"Typed {len(txt)} chars via path='keys' (read_back_len={rb_len})."
+            read_lens: list[int] = []
+            rb: str | None = None
+            rb_diag = ""
+            for attempt in range(5):
+                rb, rb_diag = self.read_control_text_with_diag(control_id, max_attempts=1, retry_delay=0.0)
+                read_lens.append(len(rb) if rb is not None else -1)
+                if rb is not None and rb != before_text and rb == expected:
+                    reads_s = ",".join(str(x) for x in read_lens)
+                    return True, True, (
+                        f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
+                        f"focus={focused_before}, reads: {reads_s}, read_back_len={len(rb)})."
+                    )
+                if attempt < 4:
+                    _time.sleep(0.2)
+            reads_s = ",".join(str(x) for x in read_lens)
+            rb_len = read_lens[-1] if read_lens else -1
             if rb is None:
-                return True, True, f"Typed {len(txt)} chars via path='keys' (read_back unavailable: {rb_diag})."
+                return True, True, (
+                    f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
+                    f"focus={focused_before}, reads: {reads_s}, read_back unavailable: {rb_diag})."
+                )
             prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
-            return False, True, f"{prefix}: expected len {len(expected)}, read_back_len={rb_len}."
+            return False, True, (
+                f"{prefix}: expected len {len(expected)}, read_back_len={rb_len} "
+                f"(events={events_sent}, focus={focused_before}, reads: {reads_s})."
+            )
         except Exception as e:
             raise GuiBackendError(f"Literal unicode typing failed: {type(e).__name__}") from None
 
@@ -1598,11 +1741,19 @@ class GuiBackend:
         txt, _diag = self.read_control_text_with_diag(control_id)
         return txt
 
-    def dump_app_controls(self, app_query: str) -> tuple[bool, list[str]]:
-        """Read-only diagnostics for up to 25 controls (max 40 lines); NEVER prints text values."""
+    def dump_app_controls(
+        self,
+        app_query: str,
+        *,
+        match: str = "",
+        limit: int = 60,
+    ) -> tuple[bool, list[str]]:
+        """Read-only diagnostics for controls (default limit 60, max 150); NEVER prints text values."""
         q = str(app_query or "").strip().lower()
         if not q:
             return False, ["Please specify an app name."]
+        cap = max(1, min(150, int(limit or 60)))
+        match_low = str(match or "").strip().lower()
         wins = self.list_windows()
         matched = next(
             (w for w in wins if q in w.process_name.lower() or (w.title_visible and q in w.title.lower())),
@@ -1615,9 +1766,25 @@ class GuiBackend:
 
         shown_title = matched.title if matched.title_visible else "(hidden)"
         lines: list[str] = [f"Process: {matched.process_name} | Title: {shown_title}"]
+        chrome_names = {"minimize", "maximize", "restore", "close"}
+
+        def _fmt_extra(st: dict[str, Any]) -> str:
+            parts: list[str] = []
+            if st.get("toggle_state") is not None:
+                parts.append(f"toggle={st['toggle_state']}")
+            if st.get("range_value") is not None or st.get("range_min") is not None or st.get("range_max") is not None:
+                parts.append(f"range={st.get('range_value')}[{st.get('range_min')}..{st.get('range_max')}]")
+            if st.get("expand_state") is not None:
+                parts.append(f"expand={st['expand_state']}")
+            if st.get("selected") is not None:
+                parts.append(f"selected={st['selected']}")
+            if st.get("read_only") is not None:
+                parts.append(f"read_only={st['read_only']}")
+            if int(st.get("value_length", -1)) >= 0:
+                parts.append(f"val_len={st['value_length']}")
+            return (" " + " ".join(parts)) if parts else ""
 
         def _do_dump() -> list[str]:
-            out: list[str] = []
             try:
                 root = self._uia.GetRootControl()
                 win_node = next(
@@ -1631,60 +1798,99 @@ class GuiBackend:
                 return [f"Could not inspect window tree: {type(exc).__name__}: {exc}"]
             if win_node is None:
                 return ["Window node not found in UIA tree."]
-            target_types = {"edit", "document", "text"}
-            queue: deque[Any] = deque([win_node])
+
+            records: list[dict[str, Any]] = []
+            idx_by_obj: dict[int, int] = {}
+            children_by_idx: dict[int, list[int]] = {}
+            parent_by_idx: dict[int, int] = {}
+            queue: deque[tuple[Any, int]] = deque([(win_node, -1)])
             visited = 0
-            cid = 0
-            while queue and visited < MAX_TREE_VISIT and len(out) < 25:
-                node = queue.popleft()
+            while queue and visited < MAX_TREE_VISIT:
+                node, p_idx = queue.popleft()
                 visited += 1
                 try:
                     c_type = (node.ControlTypeName or "").replace("Control", "").strip()
-                    ct_low = c_type.lower()
+                    name = str(getattr(node, "Name", "") or "")
+                    aid = str(getattr(node, "AutomationId", "") or "")
+                    cls = str(getattr(node, "ClassName", "") or "")
+                    st = read_control_state(node, self._uia)
+                    patterns = tuple(st.get("patterns") or ())
+                    rect_empty = True
+                    try:
+                        br = node.BoundingRectangle
+                        rect_s = f"({int(br.left)},{int(br.top)},{int(br.right)},{int(br.bottom)})"
+                        rect_empty = not (int(br.right) > int(br.left) and int(br.bottom) > int(br.top))
+                    except Exception as rexc:
+                        rect_s = f"ERR({type(rexc).__name__})"
+                    off = getattr(node, "IsOffscreen", None)
+                    en = getattr(node, "IsEnabled", None)
+                    kf = getattr(node, "IsKeyboardFocusable", None)
                     has_focus = bool(getattr(node, "HasKeyboardFocus", False))
-                    pats = supported_patterns(node, self._uia)
-                    patterns = sorted(pats)
-                    val_len = -1
-                    if "ValuePattern" in pats:
-                        try:
-                            val_len = len(str(node.GetPattern(self._uia.PatternId.ValuePattern).Value or ""))
-                        except Exception:
-                            pass
-                    if val_len < 0 and "TextPattern" in pats:
-                        try:
-                            val_len = len(str(node.GetPattern(self._uia.PatternId.TextPattern).DocumentRange.GetText(-1) or ""))
-                        except Exception:
-                            pass
-                    include = ct_low in target_types or (ct_low == "pane" and has_focus) or bool(patterns)
-                    if include:
-                        cid += 1
-                        name = str(getattr(node, "Name", "") or "")[:40]
-                        aid = str(getattr(node, "AutomationId", "") or "")[:30]
-                        cls = str(getattr(node, "ClassName", "") or "")[:30]
-                        try:
-                            br = node.BoundingRectangle
-                            rect_s = f"({int(br.left)},{int(br.top)},{int(br.right)},{int(br.bottom)})"
-                        except Exception as rexc:
-                            rect_s = f"ERR({type(rexc).__name__})"
-                        off = getattr(node, "IsOffscreen", None)
-                        en = getattr(node, "IsEnabled", None)
-                        kf = getattr(node, "IsKeyboardFocusable", None)
-                        len_s = f" val_len={val_len}" if val_len >= 0 else ""
-                        out.append(
-                            f"id={cid} [{c_type}] {name!r} aid={aid!r} cls={cls!r} rect={rect_s} "
-                            f"off={off} en={en} focusable={kf} focus={has_focus} pats={','.join(patterns) or 'none'}{len_s}"
-                        )
+                    r_idx = len(records)
+                    records.append({
+                        "type": c_type,
+                        "name": name,
+                        "aid": aid,
+                        "cls": cls,
+                        "rect": rect_s,
+                        "rect_empty": rect_empty,
+                        "off": off,
+                        "en": en,
+                        "kf": kf,
+                        "focus": has_focus,
+                        "state": st,
+                        "patterns": patterns,
+                        "parent_idx": p_idx,
+                        "parent_name": records[p_idx]["name"] if p_idx >= 0 else "",
+                    })
+                    idx_by_obj[id(node)] = r_idx
+                    parent_by_idx[r_idx] = p_idx
+                    children_by_idx.setdefault(r_idx, [])
+                    if p_idx >= 0:
+                        children_by_idx.setdefault(p_idx, []).append(r_idx)
                     for ch in node.GetChildren() or []:
-                        queue.append(ch)
+                        queue.append((ch, r_idx))
                 except Exception:
                     continue
+
+            selected_indices: list[int] = []
+            if match_low:
+                keep: set[int] = set()
+                for i, rec in enumerate(records):
+                    hay = f"{rec['name']} {rec['aid']} {rec['parent_name']}".lower()
+                    if match_low in hay:
+                        keep.add(i)
+                        if rec["parent_idx"] >= 0:
+                            keep.add(rec["parent_idx"])
+                        for c_i in children_by_idx.get(i, []):
+                            keep.add(c_i)
+                selected_indices = sorted(keep)
+            else:
+                for i, rec in enumerate(records):
+                    n_low = rec["name"].strip().lower()
+                    if n_low in chrome_names and rec["type"].lower() == "button":
+                        continue
+                    if rec["rect_empty"] and not rec["patterns"]:
+                        continue
+                    selected_indices.append(i)
+
+            out: list[str] = []
+            for cid, r_idx in enumerate(selected_indices[:cap], start=1):
+                rec = records[r_idx]
+                pats_s = ",".join(rec["patterns"]) or "none"
+                extra = _fmt_extra(rec["state"])
+                out.append(
+                    f"id={cid} [{rec['type']}] {rec['name'][:40]!r} aid={rec['aid'][:30]!r} cls={rec['cls'][:30]!r} "
+                    f"rect={rec['rect']} off={rec['off']} en={rec['en']} focusable={rec['kf']} focus={rec['focus']} "
+                    f"pats={pats_s}{extra}"
+                )
             return out
 
         lines.extend(self._run_in_uia_context(_do_dump))
-        return True, lines[:40]
+        return True, lines[: cap + 1]
 
     def verify_ctrl_a_selected(self, control_id: int | None) -> tuple[str, str]:
-        """Verifies ctrl+a selection via shared supported_patterns(); returns ('verified'|'failed'|'unverified', reason)."""
+        """Verifies ctrl+a selection equals full non-empty document text via TextPattern."""
         _ctrl, node = self._get_uia_node_for_control(control_id)
         if node is None or "TextPattern" not in supported_patterns(node, self._uia):
             return "unverified", "TextPattern unavailable."
@@ -1693,8 +1899,10 @@ class GuiBackend:
             doc = tp.DocumentRange.GetText(-1) or ""
             sels = tp.GetSelection() or []
             sel_text = "".join(r.GetText(-1) or "" for r in sels)
+            if not doc:
+                return "unverified", "Document is empty; selection read-back cannot prove ctrl+a."
             if sel_text == doc:
-                return "verified", "Selection matches full control text."
+                return "verified", f"Selection matches full text (sel_len={len(sel_text)}, doc_len={len(doc)})."
             return "failed", f"Selection length {len(sel_text)} != text length {len(doc)}."
         except Exception:
             return "unverified", "TextPattern unavailable."
@@ -1924,9 +2132,13 @@ class FakeGuiBackend:
         cid = control_id if control_id is not None else next(iter(self.values.keys()), None)
         if cid is None:
             return "unverified", "No edit control available."
-        if self.select_on_ctrl_a and self._selected_text.get(cid) == self.values.get(cid, ""):
-            return "verified", "Selection matches full control text."
-        return "failed", "Selection does not match control text."
+        doc = self.values.get(cid, "")
+        if not doc:
+            return "unverified", "Document is empty; selection read-back cannot prove ctrl+a."
+        sel = self._selected_text.get(cid, "")
+        if self.select_on_ctrl_a and sel == doc:
+            return "verified", f"Selection matches full text (sel_len={len(sel)}, doc_len={len(doc)})."
+        return "failed", f"Selection length {len(sel)} != text length {len(doc)}."
 
     def list_windows(self) -> list[WindowInfo]:
         return list(self.windows)
@@ -1954,6 +2166,7 @@ class FakeGuiBackend:
         return bool(self.esc_pressed)
 
     def read_control_state(self, control_id: int) -> dict[str, Any]:
+        self.read_control_state_calls = int(getattr(self, "read_control_state_calls", 0)) + 1
         ctrl = self.controls.get(control_id)
         if ctrl is None:
             return {"exists": False}
@@ -1962,6 +2175,7 @@ class FakeGuiBackend:
             "name": ctrl.name,
             "toggle_state": ctrl.toggle_state,
             "value_length": len(self.values.get(control_id, "")),
+            "patterns": ctrl.patterns,
         }
 
     def _run_hook(self, kind: str, cid: int | None) -> None:
@@ -2074,6 +2288,7 @@ class FakeGuiBackend:
         *,
         stop_flag: Any = None,
         force_mouse: bool = False,
+        keys_only: bool = False,
     ) -> tuple[bool, bool, str]:
         txt = str(text or "")
         if not txt:
@@ -2085,8 +2300,8 @@ class FakeGuiBackend:
             raise GuiBackendError("control no longer available")
         before_text, _ = self.read_control_text_with_diag(control_id)
         tried_value = False
-        # 1. Auto mode: SetValue allowed ONLY when control is confirmed EMPTY (before_text == "")
-        if not force_mouse and before_text == "" and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
+        # 1. Auto mode (unless keys_only): SetValue allowed ONLY when control is confirmed EMPTY (before_text == "")
+        if not keys_only and not force_mouse and before_text == "" and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
             tried_value = True
             self.set_value_control(control_id, txt)
             rb, _ = self.read_control_text_with_diag(control_id)
@@ -2097,7 +2312,7 @@ class FakeGuiBackend:
         if not fg_ok:
             return False, False, fg_reason
         if not self.has_keyboard_focus:
-            return False, False, "Control did not receive keyboard focus (zero key events sent)."
+            return False, False, "control did not take focus"
         if force_mouse:
             ready_ok, center, ready_msg = self.wait_control_ready(control_id)
             if not ready_ok or center is None:
@@ -2105,19 +2320,45 @@ class FakeGuiBackend:
             if not self.verify_point_in_target_window(center[0], center[1]):
                 return False, False, "Element at click point belongs to a different window."
         units = encode_utf16_units(txt)
+        events_sent = len(units) * 2
         self.real_inputs_sent.append({"kind": "unicode_text", "id": control_id, "units": units, "literal": txt})
         if self.type_text_updates_value:
             self.values[control_id] = (before_text or "") + txt  # type: ignore[index]
-        rb, rb_diag = self.read_control_text_with_diag(control_id)
+        expected = (before_text or "") + txt
+        seq = getattr(self, "read_back_seq", None)
+        read_lens: list[int] = []
+        rb = None
+        rb_diag = ""
+        if seq is not None:
+            for item in list(seq)[:5]:
+                rb = item
+                read_lens.append(len(rb) if rb is not None else -1)
+                if rb is not None and rb != before_text and rb == expected:
+                    break
+        else:
+            for _attempt in range(5):
+                rb, rb_diag = self.read_control_text_with_diag(control_id, max_attempts=1, retry_delay=0.0)
+                read_lens.append(len(rb) if rb is not None else -1)
+                if rb is not None and rb != before_text and rb == expected:
+                    break
+        reads_s = ",".join(str(x) for x in read_lens)
         self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(txt), "literal": txt})
         self._run_hook("type_text", control_id)
         if rb is None:
-            return True, True, f"Typed {len(txt)} chars via path='keys' (read_back unavailable: {rb_diag})."
-        expected = (before_text or "") + txt
+            return True, True, (
+                f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
+                f"focus=True, reads: {reads_s}, read_back unavailable: {rb_diag})."
+            )
         if rb != before_text and rb == expected:
-            return True, True, f"Typed {len(txt)} chars via path='keys' (read_back_len={len(rb)})."
+            return True, True, (
+                f"Typed {len(txt)} chars via path='keys' (events={events_sent}, "
+                f"focus=True, reads: {reads_s}, read_back_len={len(rb)})."
+            )
         prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
-        return False, True, f"{prefix}: expected len {len(expected)}, read_back_len={len(rb)}."
+        return False, True, (
+            f"{prefix}: expected len {len(expected)}, read_back_len={read_lens[-1]} "
+            f"(events={events_sent}, focus=True, reads: {reads_s})."
+        )
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
         k_low = str(key or "").strip().lower()

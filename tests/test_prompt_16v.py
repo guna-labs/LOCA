@@ -115,7 +115,7 @@ def test_read_only_both_fail_and_fallback_requires_fg_and_focus(tmp_path: Path):
     )
     ex_nofoc = _make_exec(tmp_path / "nf", be_nofoc)
     r_nofoc = ex_nofoc.execute(GuiAction("type_text", snapshot_id=1, control_id=1, text="abc"))
-    assert r_nofoc.ok is False and "keyboard focus" in r_nofoc.message.lower()
+    assert r_nofoc.ok is False and "did not take focus" in r_nofoc.message.lower()
     assert be_nofoc.real_inputs_sent == []
 
 

@@ -298,6 +298,7 @@ def run_gui_demo(
     sleep_fn: Callable[[float], None] | None = None,
     mono_fn: Callable[[], float] | None = None,
     audit_log_path: Path | None = None,
+    keys_only: bool = False,
 ) -> int:
     """Runs --gui-demo using real AppAgent.tools() open_app handler, GuiActionExecutor, and gui_gate."""
     import time as _time
@@ -413,7 +414,13 @@ def run_gui_demo(
     executor.begin_request()
     try:
         type_res = executor.execute(
-            GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
+            GuiAction(
+                kind="type_text",
+                snapshot_id=read_res.snapshot_id,
+                control_id=edit_ctrl.ctrl_id,
+                text="LOCA gui demo",
+                keys_only=keys_only,
+            )
         )
         lbl3 = _status_label(type_res)
         emit(f"Step 3 (type_text): {lbl3} {_fmt_ids(type_res)} before={type_res.before} after={type_res.after} - {type_res.message}")
@@ -487,6 +494,7 @@ def run_gui_demo_toggle(
     sleep_fn: Callable[[float], None] | None = None,
     mono_fn: Callable[[], float] | None = None,
     audit_log_path: Path | None = None,
+    keys_only: bool = False,
 ) -> int:
     """Dev command: opens Settings page (default 'display'), toggles named TogglePattern control, verifies flip, ALWAYS reverts in finally."""
     import time as _time
@@ -540,16 +548,36 @@ def run_gui_demo_toggle(
     if not open_res.ok:
         return 1
 
-    deadline = clock() + 5.0
+    start_t = clock()
+    deadline = start_t + 8.0
     read_res = None
+    toggle_matches: list[Any] = []
+    want_norm = normalize_control_name(toggle_name)
     while True:
         read_res = be.read_window("Settings", goal=toggle_name)
         if read_res.ok:
-            break
+            found_now: list[Any] = []
+            for c in (read_res.controls or ()):
+                if c.ctrl_id is None:
+                    continue
+                st = be.read_control_state(c.ctrl_id) if hasattr(be, "read_control_state") else {}
+                tstate = str(st.get("toggle_state") or "").upper()
+                pats = tuple(st.get("patterns") or ())
+                has_toggle = ("TogglePattern" in pats) or (tstate in ("ON", "OFF"))
+                if normalize_control_name(c.name) == want_norm and has_toggle and tstate in ("ON", "OFF"):
+                    found_now.append(c)
+            if found_now:
+                toggle_matches = found_now
+                break
         if clock() >= deadline:
-            emit("FAIL: Settings window not found")
-            return 1
+            break
         pauser(0.25)
+
+    waited_s = max(0.0, clock() - start_t)
+    emit(f"Step 2 (wait for Settings state): waited={waited_s:.2f}s")
+    if read_res is None or not read_res.ok:
+        emit("FAIL: Settings window not found")
+        return 1
 
     def _emit_candidates() -> None:
         want_c = normalize_control_name(toggle_name)
@@ -559,26 +587,16 @@ def run_gui_demo_toggle(
             emit("  (none)")
             return
         for c in matches[:15]:
-            pats = ",".join(getattr(c, "patterns", ()) or ()) or "none"
-            tstate = str(c.toggle_state).upper() if c.toggle_state is not None else "none"
+            st = be.read_control_state(c.ctrl_id) if (c.ctrl_id is not None and hasattr(be, "read_control_state")) else {}
+            pats = ",".join(tuple(st.get("patterns") or getattr(c, "patterns", ()) or ())) or "none"
+            raw_ts = st.get("toggle_state") if st.get("toggle_state") is not None else c.toggle_state
+            tstate = str(raw_ts).upper() if raw_ts is not None else "none"
             rect_s = str(getattr(c, "rect", None))
             emit(
                 f"  id={c.ctrl_id} type={c.control_type} class={getattr(c, 'class_name', '') or '-'} "
                 f"patterns=[{pats}] state={tstate} enabled={bool(c.enabled)} rect={rect_s}"
             )
 
-    want_norm = normalize_control_name(toggle_name)
-    toggle_matches = [
-        c for c in (read_res.controls or ())
-        if normalize_control_name(c.name) == want_norm
-        and c.ctrl_id is not None
-        and (
-            ("TogglePattern" in (getattr(c, "patterns", ()) or ()))
-            or (c.toggle_state is not None)
-        )
-        and c.toggle_state is not None
-        and str(c.toggle_state).upper() in ("ON", "OFF")
-    ]
     if len(toggle_matches) == 0:
         emit("FAIL: cannot read state")
         _emit_candidates()
@@ -649,6 +667,8 @@ def run_gui_dump_control(
     app_query: str,
     config: Settings,
     *,
+    match: str = "",
+    limit: int = 60,
     backend: Any | None = None,
     consent_store: Any | None = None,
     input_fn: Callable[[str], str] | None = None,
@@ -689,8 +709,12 @@ def run_gui_dump_control(
         title_apps=config.brain.screen_title_apps,
         blocked_apps=config.brain.screen_blocked_apps,
     )
-    ok, lines = be.dump_app_controls(app_query)
-    for ln in lines[:40]:
+    cap = max(1, min(150, int(limit or 60)))
+    try:
+        ok, lines = be.dump_app_controls(app_query, match=match, limit=cap)
+    except TypeError:
+        ok, lines = be.dump_app_controls(app_query)
+    for ln in lines[: cap + 1]:
         emit(ln)
     return 0 if ok else 1
 
@@ -706,6 +730,7 @@ def run_gui_dump_menu(
     output_fn: Callable[[str], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     audit_log_path: Path | None = None,
+    keys_only: bool = False,
 ) -> int:
     """Runs --gui-dump-menu using open_default, GuiActionExecutor, and gui_gate without clicking any menu item."""
     import time as _time
@@ -827,6 +852,11 @@ def main(lock_path: Any | None = None) -> int:
         help="Developer desktop check: open Notepad, type 'LOCA gui demo', verify value length, press ctrl+a (requires gui_actions_enabled + consent).",
     )
     parser.add_argument(
+        "--keys-only",
+        action="store_true",
+        help="With --gui-demo, skip ValuePattern.SetValue and use the keys path from an empty Notepad.",
+    )
+    parser.add_argument(
         "--gui-demo-toggle",
         nargs="?",
         const="Night light",
@@ -852,6 +882,20 @@ def main(lock_path: Any | None = None) -> int:
         default=None,
         metavar="APP",
         help="Read-only diagnostics: list control metadata and supported patterns for APP (never prints text values).",
+    )
+    parser.add_argument(
+        "--match",
+        type=str,
+        default="",
+        metavar="TEXT",
+        help="With --gui-dump-control, filter controls matching TEXT (includes parent and direct children).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=60,
+        metavar="N",
+        help="With --gui-dump-control, max controls to print (default 60, max 150).",
     )
     args = parser.parse_args()
 
@@ -1004,11 +1048,11 @@ def main(lock_path: Any | None = None) -> int:
 
         if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None:
             if args.gui_demo:
-                return run_gui_demo(config)
+                return run_gui_demo(config, keys_only=args.keys_only)
             if args.gui_demo_toggle is not None:
                 return run_gui_demo_toggle(args.gui_demo_toggle, config, page=args.page)
             if args.gui_dump_control is not None:
-                return run_gui_dump_control(args.gui_dump_control, config)
+                return run_gui_dump_control(args.gui_dump_control, config, match=args.match, limit=args.limit)
             return run_gui_dump_menu(args.gui_dump_menu, config)
 
         instance_lock = SingleInstanceLock(lock_path=lock_path)

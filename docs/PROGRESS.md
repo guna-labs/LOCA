@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 64
 - Declared count: 60
-- Current snapshot ID: 16Y
-- Current phase: Prompt 16Y (real top-level window identity, fail-closed checks, Display-page toggle demo, candidate diagnostics)
+- Current snapshot ID: 16Z
+- Current phase: Prompt 16Z (complete pattern probing, single state reader, dump filters, ctrl+a/keys-path fixes)
 
 ## Prompt Roadmap
 
@@ -61,6 +61,7 @@
 | 16W | Append-only typing, latched Esc stop, honest read-back | Done | 2027-01-01 | Restricted `SetValue` to empty controls, refused `replace=True`, added request-level Esc latch (`begin_request`/`end_request`), prevented vacuous `PASS`, added `foreground_process` audit field, `read_control_text_with_diag()`, strict `RichEdit`/`Edit` picker, and non-empty demo refusal (`64` tools / `60` declared unchanged) |
 | 16X | Stable window identity, foreground acquisition, toggle demo | Done | 2027-01-01 | Bound targets by native `HWND`+`PID` (never titles) and `sibling_index`, added `SetForegroundWindow` -> `AttachThreadInput` acquisition with verification, fail-fast `--gui-demo` (`SKIPPED` after `FAIL`, refuse existing Notepad, abort on 2+), read-back retries (3x 200ms), HWND/PID audit/demo instrumentation, and `--gui-demo-toggle [NAME]` with guaranteed `finally` revert (`64` tools / `60` declared unchanged) |
 | 16Y | Real window identity (fail closed), Display-page toggle demo | Done | 2027-01-01 | Populated `HWND`+`PID` via top-level `GetParentControl()` walk (`resolve_top_level_identity`), preserved control signature & `patterns` in `read_window()`, enforced fail-closed `identity_unknown` when `HWND`/`PID == 0`, defaulted `--gui-demo-toggle` to `--page display` with slug validation, strict Toggle+state selection, and `CANDIDATES` block (`64` tools / `60` declared unchanged) |
+| 16Z | Complete pattern probing, single state reader, dump filters | Done | 2027-01-01 | Probed all 32 `PatternId` values dynamically (`all_pattern_names`), unified `read_control_state()` across `read_window`/verification/toggle demo/dump, waited up to 8s for state-bearing controls, added `--match`/`--limit` dump options (chrome/empty skipped, no text leaked), required non-empty full selection for `ctrl+a` `PASS`, added 1s focus poll + 5x read-back sequence + `--keys-only` (`64` tools / `60` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

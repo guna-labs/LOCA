@@ -193,6 +193,7 @@ def test_honest_verification_for_ctrl_a_and_type_text_and_demo(tmp_path: Path):
         active_window=NOTEPAD_WIN,
         select_on_ctrl_a=False,
     )
+    be_nosel.values[1] = "sample text"
     ex_nosel = _make_exec(tmp_path / "ns", be_nosel)
     r_nosel = ex_nosel.execute(GuiAction("press_key", snapshot_id=1, control_id=1, key="ctrl+a"))
     assert r_nosel.ok is False and r_nosel.verified == "failed"

@@ -2371,3 +2371,22 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 16Z: Complete pattern probing, single state reader, usable dump, keys-path diagnosis (2027-01-01)
+
+### Created
+- tests/test_prompt_16z.py :: Added 7 tests covering complete PatternId contract, rich read_control_state numbers/flags without text leakage, toggle demo using read_control_state, 8s state-wait polling/timeout, dump --match/--limit chrome skip, ctrl+a full/partial/empty/missing verification, and keys-path focus/read-sequence/--keys-only
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 16Z design note on complete 32-pattern probing, single read_control_state(), 8s toggle wait, dump filters, ctrl+a rule, and keys-path diagnostics
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16Z and added Prompt 16Z Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16Z rules for complete probing, no text leakage, honest ctrl+a verification, and 1s focus guard
+- loca/__main__.py :: Added --keys-only, --match, and --limit CLI flags; updated run_gui_demo_toggle to wait up to 8s using read_control_state() strictly with waited= output
+- loca/agents/gui_actions.py :: Added keys_only field on GuiAction, forwarded it in _dispatch(), and included verified ctrl+a selection read-back lengths in result message
+- loca/agents/gui_backend.py :: Added all_pattern_names() (all 32 PatternId values) and single read_control_state(); updated _extract_control_info(), dump_app_controls() (--match/--limit, chrome skip, no text), verify_ctrl_a_selected() (non-empty full match), type_text_control() (keys_only, 1s focus poll, 300ms+5x200ms reads), and FakeGuiBackend
+- tests/test_prompt_16t.py :: Set non-empty sample text for partial ctrl+a selection test
+- tests/test_prompt_16v.py :: Updated unfocused refusal assertion to match "did not take focus"
+
+### Deleted
+- none

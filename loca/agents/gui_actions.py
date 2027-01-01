@@ -47,6 +47,7 @@ class GuiAction:
     scroll_amount: int = 3
     wait_seconds: float = 0.0
     replace: bool = False
+    keys_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -380,7 +381,7 @@ class GuiActionExecutor:
                 if v_status == "failed":
                     ok = False
                     verify_note = f" (verification failed: {v_reason})"
-                elif v_status == "unverified":
+                elif v_status in ("unverified", "verified") and v_reason:
                     verify_note = f" ({v_reason})"
             else:
                 verified_status = "unverified"
@@ -448,9 +449,18 @@ class GuiActionExecutor:
             return self.backend.set_value_control(cid, action.text)
         if k == "type_text":
             try:
-                return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag, force_mouse=force_mouse)
+                return self.backend.type_text_control(
+                    cid,
+                    action.text,
+                    stop_flag=self.stop_flag,
+                    force_mouse=force_mouse,
+                    keys_only=action.keys_only,
+                )
             except TypeError:
-                return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag)
+                try:
+                    return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag, force_mouse=force_mouse)
+                except TypeError:
+                    return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag)
         if k == "press_key":
             return self.backend.press_key(action.key)
         if k == "scroll":
