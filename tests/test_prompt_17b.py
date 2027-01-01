@@ -132,9 +132,9 @@ def test_toggle_demo_waits_for_four_empty_polls_and_two_stable_polls(tmp_path: P
         output_fn=outs.append, sleep_fn=lambda s: now.__setitem__(0, now[0] + s), mono_fn=lambda: now[0],
         audit_log_path=tmp_path / "stable.jsonl",
     )
-    # 4 empty polls + poll 5 (first populated) + poll 6 (second consecutive identical count) = 6 polls
-    assert rc == 0 and poll_n[0] == 6
-    assert any("polls=6" in ln for ln in outs)
+    # 4 empty polls + poll 5 (finds toggle, confirmed by 2 reads 200ms apart) = 5 polls
+    assert rc == 0 and poll_n[0] == 5
+    assert any("polls=5" in ln for ln in outs)
 
 
 def test_toggle_demo_never_populated_15s_timeout_diagnostics_and_window_mismatch(tmp_path: Path):
@@ -237,4 +237,4 @@ def test_each_poll_reenumerates_when_tree_changes(tmp_path: Path):
         output_fn=lambda _s: None, sleep_fn=lambda s: now.__setitem__(0, now[0] + s), mono_fn=lambda: now[0],
         audit_log_path=tmp_path / "chg.jsonl",
     )
-    assert rc == 0 and counts == [0, 1, 2, 2]
+    assert rc == 0 and counts == [0, 1, 2]

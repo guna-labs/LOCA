@@ -2426,3 +2426,21 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17C: Fast observation (lazy pattern probing, targeted readiness), demo order, report integrity (2027-01-01)
+
+### Created
+- tests/test_prompt_17c.py :: Added 4 tests covering 800-node light enumeration zero-probe and lazy probing call counts, light readiness polling with 2-read agreement & 15s timeout, exact Steps 1-5 order with post-revert 60s confirm & timeout exit preservation, and timing line + audit ms/enum_ms fields
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 17C design note on light enumeration, lazy probing, 2-read toggle readiness, demo step order, and timing instrumentation
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17C and added Prompt 17C Done row (64 tools / 60 declared unchanged)
+- loca/__main__.py :: Added _format_timing_line() and updated run_gui_demo_toggle() to use light enumeration + lazy probing, 2 reads 200ms apart, always print Step 3, ask 60s visual confirm AFTER Step 5, and emit timing line; added timing line to run_gui_demo() and run_gui_dump_control()
+- loca/agents/gui_actions.py :: Added ms and enum_ms timing fields to GuiActionResult and JSONL audit entries (never raises)
+- loca/agents/gui_backend.py :: Added probe_patterns() returning (names, call_count), enumerate_controls(light=True), lazy probing in read_window(), dump_app_controls(), and snapshot_from_enumeration(light=True, match_name=...), and timing counters on FakeGuiBackend
+- tests/test_prompt_16z.py :: Updated delayed-poll test for 17C 2-read agreement (calls==2, waited=0.50s)
+- tests/test_prompt_17b.py :: Updated poll count assertions for 17C 2-read agreement replacing node-count stability (polls==5, counts==[0,1,2])
+
+### Deleted
+- none

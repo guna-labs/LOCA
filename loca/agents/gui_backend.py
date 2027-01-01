@@ -199,24 +199,35 @@ def all_pattern_names(uia_mod: Any = None) -> tuple[str, ...]:
 SUPPORTED_PATTERN_NAMES: tuple[str, ...] = all_pattern_names(auto)
 
 
-def supported_patterns(control: Any, uia_mod: Any = None) -> set[str]:
-    """Probes EVERY PatternId exposed by uiautomation via GetPattern(pid). Nothing cached."""
+def probe_patterns(control: Any, uia_mod: Any = None) -> tuple[set[str], int]:
+    """Probes EVERY PatternId exposed by uiautomation via GetPattern(pid).
+
+    Returns (found_names, call_count). Nothing cached across snapshots.
+    """
     if control is None or not hasattr(control, "GetPattern"):
-        return set()
+        return set(), 0
     mod = uia_mod if uia_mod is not None else auto
     pat_ids = getattr(mod, "PatternId", None)
     if pat_ids is None:
-        return set()
+        return set(), 0
     found: set[str] = set()
+    calls = 0
     for pname in all_pattern_names(mod):
         pid = getattr(pat_ids, pname, None)
         if pid is None:
             continue
+        calls += 1
         try:
             if control.GetPattern(pid) is not None:
                 found.add(pname)
         except Exception:
             continue
+    return found, calls
+
+
+def supported_patterns(control: Any, uia_mod: Any = None) -> set[str]:
+    """Compatibility wrapper returning only the set of supported pattern names."""
+    found, _calls = probe_patterns(control, uia_mod)
     return found
 
 
@@ -230,9 +241,10 @@ def read_control_state(control: Any, uia_mod: Any = None) -> dict[str, Any]:
     """
     mod = uia_mod if uia_mod is not None else auto
     pat_ids = getattr(mod, "PatternId", None)
-    pats = supported_patterns(control, mod)
+    pats, probe_calls = probe_patterns(control, mod)
     state: dict[str, Any] = {
         "patterns": tuple(sorted(pats)),
+        "probe_calls": probe_calls,
         "toggle_state": None,
         "range_value": None,
         "range_min": None,
@@ -357,8 +369,13 @@ def enumerate_controls(
     max_depth: int = DEFAULT_ENUMERATE_MAX_DEPTH,
     max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
     uia_mod: Any = None,
+    light: bool = False,
 ) -> list[dict[str, Any]]:
-    """Single canonical BFS tree enumerator used by read_window, toggle demo, dump, and re-resolution."""
+    """Single canonical BFS tree enumerator used by read_window, toggle demo, dump, and re-resolution.
+
+    When light=True, collects only identifying metadata (name, type, class, AutomationId, rect, enabled)
+    and performs ZERO pattern probes.
+    """
     mod = uia_mod if uia_mod is not None else auto
     root_node = None
     if isinstance(window_hwnd_or_node, int):
@@ -387,14 +404,45 @@ def enumerate_controls(
             raw_name = str(getattr(node, "Name", "") or "")
         except Exception:
             raw_name = ""
-        parent_name = items[p_idx]["name"] if 0 <= p_idx < len(items) else ""
-        items.append({
+        entry: dict[str, Any] = {
             "node": node,
             "name": raw_name,
             "depth": depth,
             "parent_idx": p_idx,
-            "parent_name": parent_name,
-        })
+            "parent_name": items[p_idx]["name"] if 0 <= p_idx < len(items) else "",
+        }
+        if light:
+            try:
+                raw_type = str(getattr(node, "ControlTypeName", "") or "")
+                entry["control_type"] = _normalize_control_type(raw_type)
+            except Exception:
+                entry["control_type"] = ""
+            try:
+                entry["class_name"] = str(getattr(node, "ClassName", "") or "").strip()
+            except Exception:
+                entry["class_name"] = ""
+            try:
+                entry["automation_id"] = str(getattr(node, "AutomationId", "") or "").strip()
+            except Exception:
+                entry["automation_id"] = ""
+            try:
+                entry["enabled"] = bool(getattr(node, "IsEnabled", True))
+            except Exception:
+                entry["enabled"] = True
+            rect_val: tuple[int, int, int, int] | None = None
+            try:
+                r = getattr(node, "BoundingRectangle", None)
+                if r is not None:
+                    left = int(getattr(r, "left", 0) or 0)
+                    top = int(getattr(r, "top", 0) or 0)
+                    right = int(getattr(r, "right", 0) or 0)
+                    bottom = int(getattr(r, "bottom", 0) or 0)
+                    if right > left and bottom > top:
+                        rect_val = (left, top, right, bottom)
+            except Exception:
+                rect_val = None
+            entry["rect"] = rect_val
+        items.append(entry)
         if depth >= depth_cap:
             continue
         try:
@@ -925,8 +973,8 @@ class GuiBackend:
 
         return self._run_in_uia_context(_do)
 
-    def _extract_control_info(self, node: Any) -> tuple[ControlInfo | None, bool]:
-        """Reads control metadata safely; returns (ControlInfo | None, is_named_control)."""
+    def _extract_control_info(self, node: Any, *, probe: bool = True) -> tuple[ControlInfo | None, bool]:
+        """Reads control metadata safely; when probe=False performs ZERO pattern probes."""
         is_pw = bool(self._safe_prop(node, "IsPassword", False))
         raw_type = str(self._safe_prop(node, "ControlTypeName", "") or "")
         if is_pw or "password" in raw_type.lower():
@@ -943,10 +991,23 @@ class GuiBackend:
         name_cut = raw_name[:MAX_CONTROL_NAME_CHARS]
         enabled = bool(self._safe_prop(node, "IsEnabled", True))
 
-        # Single canonical state reader for toggle, selection, and all probed patterns
-        st = read_control_state(node, self._uia)
-        toggle_state = st.get("toggle_state")
-        selected = st.get("selected")
+        toggle_state: str | None = None
+        selected: bool | None = None
+        pats: tuple[str, ...] = ()
+        if probe:
+            # Single canonical state reader for toggle, selection, and all probed patterns
+            st = read_control_state(node, self._uia)
+            toggle_state = st.get("toggle_state")
+            selected = st.get("selected")
+            pats = tuple(st.get("patterns") or ())
+        else:
+            pre_toggle = self._safe_prop(node, "toggle_state", None)
+            if pre_toggle is not None:
+                toggle_state = _toggle_state_label(pre_toggle)
+            pre_sel = self._safe_prop(node, "selected", None)
+            if pre_sel is not None:
+                selected = bool(pre_sel)
+
         checked: bool | None = None
         pre_checked = self._safe_prop(node, "checked", None)
         if pre_checked is not None:
@@ -966,7 +1027,6 @@ class GuiBackend:
                     rect_val = (left, top, right, bottom)
         except Exception:
             rect_val = None
-        pats = tuple(st.get("patterns") or ())
 
         return (
             ControlInfo(
@@ -1039,11 +1099,13 @@ class GuiBackend:
                 enum_items = []
 
             idx = 0
+            node_by_pos: dict[int, Any] = {}
             for item in enum_items[1:]:  # skip root window node itself
                 node = item["node"]
-                info, is_named = self._extract_control_info(node)
+                info, is_named = self._extract_control_info(node, probe=False)
                 if info is not None and is_named:
                     all_named.append((idx, info))
+                    node_by_pos[idx] = node
                     idx += 1
 
             total_named = len(all_named)
@@ -1088,7 +1150,7 @@ class GuiBackend:
             forced_positions = {it[0] for it in forced_goal}
 
             other_pool = sorted(
-                (item for item in candidates_meta if item[0] not in forced_positions),
+                (item for item in candidates_meta if item[0] not in forced_positions and item[4] == 0),
                 key=_rank_key,
                 reverse=True,
             )
@@ -1142,7 +1204,47 @@ class GuiBackend:
                 sib_by_pos[pos] = sig_seen_map.get(sig, 0)
                 sig_seen_map[sig] = sib_by_pos[pos] + 1
 
-            for idx, (pos, ctrl, _tgl, _inter, _gs) in enumerate(selected_items, start=1):
+            self.last_probe_controls = 0
+            self.last_probe_calls = 0
+            probed_items: list[tuple[int, ControlInfo, bool, bool, int]] = []
+            probed_by_pos: dict[int, tuple[str | None, bool | None, tuple[str, ...]]] = {}
+            for pos, ctrl, _tgl, is_inter, g_score in selected_items:
+                node_sel = node_by_pos.get(pos)
+                t_state = ctrl.toggle_state
+                sel_val = ctrl.selected
+                pats_val = ctrl.patterns
+                if node_sel is not None:
+                    st_sel = read_control_state(node_sel, self._uia)
+                    self.last_probe_controls += 1
+                    self.last_probe_calls += int(st_sel.get("probe_calls", 0) or 0)
+                    if st_sel.get("toggle_state") is not None:
+                        t_state = st_sel["toggle_state"]
+                    if st_sel.get("selected") is not None:
+                        sel_val = st_sel["selected"]
+                    pats_val = tuple(st_sel.get("patterns") or pats_val)
+                probed_by_pos[pos] = (t_state, sel_val, pats_val)
+                t_low = ctrl.control_type.lower()
+                is_tgl_now = (t_state is not None) or (ctrl.checked is not None) or (t_low in _TOGGLE_LIKE_TYPES)
+                enriched = ControlInfo(
+                    control_type=ctrl.control_type,
+                    name=ctrl.name,
+                    enabled=ctrl.enabled,
+                    toggle_state=t_state,
+                    checked=ctrl.checked,
+                    selected=sel_val,
+                    ctrl_id=ctrl.ctrl_id,
+                    is_password=ctrl.is_password,
+                    rect=ctrl.rect,
+                    automation_id=ctrl.automation_id,
+                    class_name=ctrl.class_name,
+                    tree_pos=pos,
+                    sibling_index=sib_by_pos.get(pos, 0),
+                    patterns=pats_val,
+                )
+                probed_items.append((pos, enriched, is_tgl_now, is_inter or is_tgl_now, g_score))
+
+            probed_items.sort(key=_rank_key, reverse=True)
+            for idx, (pos, ctrl, _tgl, _inter, _gs) in enumerate(probed_items, start=1):
                 numbered = ControlInfo(
                     control_type=ctrl.control_type,
                     name=ctrl.name,
@@ -1198,13 +1300,14 @@ class GuiBackend:
             )
             all_numbered: list[ControlInfo] = []
             for a_idx, (pos, ctrl) in enumerate(all_named, start=1):
+                p_ts, p_sel, p_pats = probed_by_pos.get(pos, (ctrl.toggle_state, ctrl.selected, ctrl.patterns))
                 all_numbered.append(ControlInfo(
                     control_type=ctrl.control_type,
                     name=ctrl.name,
                     enabled=ctrl.enabled,
-                    toggle_state=ctrl.toggle_state,
+                    toggle_state=p_ts,
                     checked=ctrl.checked,
-                    selected=ctrl.selected,
+                    selected=p_sel,
                     ctrl_id=a_idx,
                     is_password=ctrl.is_password,
                     rect=ctrl.rect,
@@ -1212,7 +1315,7 @@ class GuiBackend:
                     class_name=ctrl.class_name,
                     tree_pos=pos,
                     sibling_index=sib_by_pos.get(pos, 0),
-                    patterns=ctrl.patterns,
+                    patterns=p_pats,
                 ))
             self._snapshots = {snap_id: (win_info_obj, {c.ctrl_id: (c, None) for c in selected_ctrls if c.ctrl_id is not None})}
 
@@ -1963,24 +2066,47 @@ class GuiBackend:
         *,
         max_depth: int = DEFAULT_ENUMERATE_MAX_DEPTH,
         max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
+        light: bool = True,
+        match_name: str = "",
     ) -> tuple[int, list[ControlInfo]]:
-        """Freshly enumerates raw_node via enumerate_controls() and stores ALL controls in the snapshot."""
+        """Freshly enumerates raw_node via light enumerate_controls() and lazily probes ONLY matched controls."""
+        import time as _time
+        from loca.agents.gui_gate import normalize_control_name
+
+        match_norm = normalize_control_name(match_name) if match_name else ""
 
         def _do() -> tuple[int, list[ControlInfo]]:
+            t_enum0 = _time.perf_counter()
             enum_items = enumerate_controls(
                 raw_node,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
                 uia_mod=self._uia,
+                light=light,
             )
+            self.last_enum_ms = (_time.perf_counter() - t_enum0) * 1000.0
+            self.last_node_count = len(enum_items)
+
+            t_probe0 = _time.perf_counter()
+            probe_controls = 0
+            probe_calls = 0
             controls: list[ControlInfo] = []
             ctrl_map: dict[int, tuple[ControlInfo, Any]] = {}
             sig_seen: dict[tuple[str, str, str, str], int] = {}
             for pos, item in enumerate(enum_items[1:]):  # skip root window node
                 node = item["node"]
-                info, _is_named = self._extract_control_info(node)
+                raw_n = str(item.get("name") or "")
+                want_probe = (not light) or (not match_norm) or (normalize_control_name(raw_n) == match_norm)
+                info, _is_named = self._extract_control_info(node, probe=want_probe)
                 if info is None:
                     continue
+                if want_probe:
+                    probe_controls += 1
+                    st_c = read_control_state(node, self._uia) if not light else None
+                    if st_c is not None:
+                        probe_calls += int(st_c.get("probe_calls", 0) or 0)
+                    else:
+                        probe_calls += len(all_pattern_names(self._uia))
                 cid = len(controls) + 1
                 sig = (
                     info.control_type.strip().lower(),
@@ -2008,6 +2134,9 @@ class GuiBackend:
                 )
                 controls.append(numbered)
                 ctrl_map[cid] = (numbered, node)
+            self.last_probe_ms = (_time.perf_counter() - t_probe0) * 1000.0
+            self.last_probe_controls = probe_controls
+            self.last_probe_calls = probe_calls
             self.current_snapshot_id = getattr(self, "current_snapshot_id", 0) + 1
             snap_id = self.current_snapshot_id
             self._snapshots = {snap_id: (win_info, ctrl_map)}
@@ -2058,16 +2187,23 @@ class GuiBackend:
             return (" " + " ".join(parts)) if parts else ""
 
         def _do_dump() -> list[str]:
+            import time as _time
+
             win_node = win_node_found
             if win_node is None:
                 return ["Window node not found in UIA tree."]
 
+            t_enum0 = _time.perf_counter()
             enum_items = enumerate_controls(
                 win_node,
                 max_depth=DEFAULT_ENUMERATE_MAX_DEPTH,
                 max_nodes=DEFAULT_ENUMERATE_MAX_NODES,
                 uia_mod=self._uia,
+                light=True,
             )
+            self.last_enum_ms = (_time.perf_counter() - t_enum0) * 1000.0
+            self.last_node_count = len(enum_items)
+
             records: list[dict[str, Any]] = []
             children_by_idx: dict[int, list[int]] = {}
             parent_by_idx: dict[int, int] = {}
@@ -2077,23 +2213,18 @@ class GuiBackend:
                 try:
                     c_type = (node.ControlTypeName or "").replace("Control", "").strip()
                     name = str(item["name"] or "")
-                    aid = str(getattr(node, "AutomationId", "") or "")
-                    cls = str(getattr(node, "ClassName", "") or "")
-                    st = read_control_state(node, self._uia)
-                    patterns = tuple(st.get("patterns") or ())
-                    rect_empty = True
-                    try:
-                        br = node.BoundingRectangle
-                        rect_s = f"({int(br.left)},{int(br.top)},{int(br.right)},{int(br.bottom)})"
-                        rect_empty = not (int(br.right) > int(br.left) and int(br.bottom) > int(br.top))
-                    except Exception as rexc:
-                        rect_s = f"ERR({type(rexc).__name__})"
+                    aid = str(item.get("automation_id") or "")
+                    cls = str(item.get("class_name") or "")
+                    r_val = item.get("rect")
+                    rect_empty = r_val is None
+                    rect_s = f"({r_val[0]},{r_val[1]},{r_val[2]},{r_val[3]})" if r_val is not None else "(0,0,0,0)"
                     off = getattr(node, "IsOffscreen", None)
-                    en = getattr(node, "IsEnabled", None)
+                    en = item.get("enabled", True)
                     kf = getattr(node, "IsKeyboardFocusable", None)
                     has_focus = bool(getattr(node, "HasKeyboardFocus", False))
                     r_idx = len(records)
                     records.append({
+                        "node": node,
                         "type": c_type,
                         "name": name,
                         "aid": aid,
@@ -2104,8 +2235,6 @@ class GuiBackend:
                         "en": en,
                         "kf": kf,
                         "focus": has_focus,
-                        "state": st,
-                        "patterns": patterns,
                         "parent_idx": p_idx,
                         "parent_name": str(item["parent_name"] or ""),
                     })
@@ -2133,20 +2262,29 @@ class GuiBackend:
                     n_low = rec["name"].strip().lower()
                     if n_low in chrome_names and rec["type"].lower() == "button":
                         continue
-                    if rec["rect_empty"] and not rec["patterns"]:
+                    if rec["rect_empty"] and rec["type"].lower() not in ("edit", "document", "button", "slider", "combobox"):
                         continue
                     selected_indices.append(i)
 
+            t_probe0 = _time.perf_counter()
+            probe_controls = 0
+            probe_calls = 0
             out: list[str] = []
             for cid, r_idx in enumerate(selected_indices[:cap], start=1):
                 rec = records[r_idx]
-                pats_s = ",".join(rec["patterns"]) or "none"
-                extra = _fmt_extra(rec["state"])
+                st = read_control_state(rec["node"], self._uia)
+                probe_controls += 1
+                probe_calls += int(st.get("probe_calls", 0) or 0)
+                pats_s = ",".join(tuple(st.get("patterns") or ())) or "none"
+                extra = _fmt_extra(st)
                 out.append(
                     f"id={cid} [{rec['type']}] {rec['name'][:40]!r} aid={rec['aid'][:30]!r} cls={rec['cls'][:30]!r} "
                     f"rect={rec['rect']} off={rec['off']} en={rec['en']} focusable={rec['kf']} focus={rec['focus']} "
                     f"pats={pats_s}{extra}"
                 )
+            self.last_probe_ms = (_time.perf_counter() - t_probe0) * 1000.0
+            self.last_probe_controls = probe_controls
+            self.last_probe_calls = probe_calls
             return out
 
         lines.extend(self._run_in_uia_context(_do_dump))
@@ -2429,6 +2567,8 @@ class FakeGuiBackend:
         *,
         max_depth: int = DEFAULT_ENUMERATE_MAX_DEPTH,
         max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
+        light: bool = True,
+        match_name: str = "",
     ) -> tuple[int, list[ControlInfo]]:
         self.current_snapshot_id += 1
         self.active_window = win_info
@@ -2439,6 +2579,11 @@ class FakeGuiBackend:
                 for i, c in enumerate(wmap[win_info.hwnd], start=1)
             }
         self.enum_calls = int(getattr(self, "enum_calls", 0)) + 1
+        self.last_node_count = len(self.controls)
+        self.last_enum_ms = 0.0
+        self.last_probe_ms = 0.0
+        self.last_probe_controls = 0
+        self.last_probe_calls = 0
         return self.current_snapshot_id, list(self.controls.values())
 
     def read_window(self, title_contains: str, goal: str = "") -> ReadWindowResult:

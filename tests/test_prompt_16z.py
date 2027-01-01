@@ -179,8 +179,8 @@ def test_toggle_demo_waits_for_state_bearing_control_and_times_out_after_8s(tmp_
         output_fn=outs.append, sleep_fn=lambda s: now.__setitem__(0, now[0] + s), mono_fn=lambda: now[0],
         audit_log_path=tmp_path / "delay.jsonl",
     )
-    assert rc == 0 and calls[0] == 3
-    assert any("waited=0.60s" in ln for ln in outs)
+    assert rc == 0 and calls[0] == 2
+    assert any("waited=0.50s" in ln for ln in outs)
 
     # 2. Never populated within 15s -> FAIL + CANDIDATES
     be_empty = FakeGuiBackend(

@@ -294,13 +294,15 @@ def _prompt_visual_confirmation(
     input_fn: Callable[[str], str] | None = None,
     output_fn: Callable[[str], None] | None = None,
     timeout_seconds: float = 30.0,
+    prompt_override: str | None = None,
+    timeout_preserves_exit: bool = False,
 ) -> tuple[str, int]:
-    """Asks the user to visually confirm the demo result on screen (30s daemon thread, exact 'yes')."""
+    """Asks the user to visually confirm the demo result on screen (daemon thread, exact 'yes')."""
     import threading
 
     emit = output_fn or print
     reader = input_fn or input
-    prompt = f"Do you see {expected_text} on screen? (yes/no)> "
+    prompt = prompt_override or f"Do you see {expected_text} on screen? (yes/no)> "
     box: list[str] = []
     errs: list[BaseException] = []
 
@@ -322,8 +324,36 @@ def _prompt_visual_confirmation(
     else:
         verdict = "no"
     emit(f"USER CONFIRMED: {verdict}")
+    if timeout_preserves_exit and verdict == "timeout":
+        return verdict, (0 if demo_passed else 1)
     agrees = (demo_passed and verdict == "yes") or ((not demo_passed) and verdict != "yes")
     return verdict, (0 if agrees else 1)
+
+
+def _format_timing_line(
+    *,
+    open_page_ms: float = 0.0,
+    find_window_ms: float = 0.0,
+    enum_ms: float = 0.0,
+    nodes: int = 0,
+    probe_ms: float = 0.0,
+    probe_controls: int = 0,
+    probe_calls: int = 0,
+    toggle_ms: float = 0.0,
+    verify_ms: float = 0.0,
+    revert_ms: float = 0.0,
+    total_ms: float = 0.0,
+) -> str:
+    """Formats the single phase timing summary line (never raises)."""
+    try:
+        return (
+            f"timing: open_page={open_page_ms:.0f}ms find_window={find_window_ms:.0f}ms "
+            f"enumerate={enum_ms:.0f}ms (nodes={int(nodes)}) "
+            f"probe={probe_ms:.0f}ms (controls={int(probe_controls)}, calls={int(probe_calls)}) "
+            f"toggle={toggle_ms:.0f}ms verify={verify_ms:.0f}ms revert={revert_ms:.0f}ms total={total_ms:.0f}ms"
+        )
+    except Exception:
+        return "timing: unavailable"
 
 
 def run_gui_demo(
@@ -529,6 +559,13 @@ def run_gui_demo(
         emit(f"Foreground after demo: {fp} (blocked={fb})")
 
     emit("Notepad text is unsaved and can be discarded.")
+    emit(_format_timing_line(
+        enum_ms=float(getattr(be, "last_enum_ms", 0.0) or 0.0),
+        nodes=int(getattr(be, "last_node_count", 0) or 0),
+        probe_ms=float(getattr(be, "last_probe_ms", 0.0) or 0.0),
+        probe_controls=int(getattr(be, "last_probe_controls", 0) or 0),
+        probe_calls=int(getattr(be, "last_probe_calls", 0) or 0),
+    ))
     demo_ok = not failed_any
     if confirm_visual or visual_input_fn is not None:
         _v, v_rc = _prompt_visual_confirmation(
@@ -602,9 +639,18 @@ def run_gui_demo_toggle(
         output_fn=emit,
         blocked_apps=cfg.brain.screen_blocked_apps,
     )
+    t_total0 = _time.perf_counter()
+    open_page_ms = 0.0
+    find_win_ms = 0.0
+    toggle_ms = 0.0
+    verify_ms = 0.0
+    revert_ms = 0.0
+
     win_agent = sys_win_agent if sys_win_agent is not None else SystemWindowsAgent()
     osp_tool = next(t for t in win_agent.tools() if t.name == "open_settings_page")
+    t_op0 = _time.perf_counter()
     open_res = osp_tool.handler(page=slug)
+    open_page_ms = (_time.perf_counter() - t_op0) * 1000.0
     emit(f"Step 1 (open {slug} settings): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
     if not open_res.ok:
         return 1
@@ -619,7 +665,6 @@ def run_gui_demo_toggle(
     polls = 0
     first_node_count: int | None = None
     last_node_count = 0
-    prev_node_count: int | None = None
     win_diags: list[dict[str, Any]] = []
     considered_hwnds: set[int] = set()
 
@@ -643,7 +688,9 @@ def run_gui_demo_toggle(
 
     while True:
         polls += 1
+        t_fw0 = _time.perf_counter()
         found_wins = be.find_app_windows("settings", max_results=3) if hasattr(be, "find_app_windows") else []
+        find_win_ms += (_time.perf_counter() - t_fw0) * 1000.0
         chosen_win = None
         chosen_snap = 0
         chosen_ctrls: list[Any] = []
@@ -653,7 +700,10 @@ def run_gui_demo_toggle(
             w_hwnd = int(getattr(w_info, "hwnd", 0) or 0)
             considered_hwnds.add(w_hwnd)
             if hasattr(be, "snapshot_from_enumeration"):
-                s_id, ctrls = be.snapshot_from_enumeration(w_info, raw_node)
+                try:
+                    s_id, ctrls = be.snapshot_from_enumeration(w_info, raw_node, light=True, match_name=want_norm)
+                except TypeError:
+                    s_id, ctrls = be.snapshot_from_enumeration(w_info, raw_node)
             else:
                 rr = be.read_window("Settings", goal=toggle_name)
                 s_id = rr.snapshot_id
@@ -673,25 +723,39 @@ def run_gui_demo_toggle(
         if first_node_count is None:
             first_node_count = cur_node_count
         last_node_count = cur_node_count
-        is_stable = (prev_node_count is not None and cur_node_count == prev_node_count)
-        prev_node_count = cur_node_count
 
-        if chosen_win is not None and is_stable:
+        if chosen_win is not None:
+            # Light filter first: controls named as requested with ToggleSwitch class (or TogglePattern after lazy probe)
             found_now: list[Any] = []
             for c in chosen_ctrls:
                 if c.ctrl_id is None:
+                    continue
+                if normalize_control_name(c.name) != want_norm:
                     continue
                 st = be.read_control_state(c.ctrl_id) if hasattr(be, "read_control_state") else {}
                 tstate = str(st.get("toggle_state") or "").upper()
                 pats = tuple(st.get("patterns") or ())
                 # Navigation controls (InvokePattern only, no TogglePattern) are NEVER selected
                 has_toggle = ("TogglePattern" in pats) or (tstate in ("ON", "OFF") and pats != ("InvokePattern",))
-                if normalize_control_name(c.name) == want_norm and has_toggle and tstate in ("ON", "OFF"):
+                if has_toggle and tstate in ("ON", "OFF"):
                     found_now.append(c)
             if found_now:
                 ts_only = [c for c in found_now if "toggleswitch" in (getattr(c, "class_name", "") or "").lower()]
-                toggle_matches = ts_only if len(ts_only) == 1 else found_now
-                break
+                candidates = ts_only if len(ts_only) == 1 else found_now
+                if len(candidates) == 1:
+                    # Confirm chosen toggle's state with two consecutive reads 200 ms apart
+                    cand = candidates[0]
+                    st1 = be.read_control_state(cand.ctrl_id) if hasattr(be, "read_control_state") else {}
+                    s1 = str(st1.get("toggle_state") or "").upper()
+                    pauser(0.2)
+                    st2 = be.read_control_state(cand.ctrl_id) if hasattr(be, "read_control_state") else {}
+                    s2 = str(st2.get("toggle_state") or "").upper()
+                    if s1 in ("ON", "OFF") and s1 == s2:
+                        toggle_matches = candidates
+                        break
+                else:
+                    toggle_matches = candidates
+                    break
         if clock() >= deadline:
             break
         pauser(0.3)
@@ -768,53 +832,54 @@ def run_gui_demo_toggle(
     toggle_ctrl = toggle_matches[0]
 
     before_state = str(toggle_ctrl.toggle_state).upper()
+    emit(f"Step 3 (state before '{toggle_name}'): {before_state}")
     t_hwnd = int(getattr(selected_win, "hwnd", 0) or 0)
     t_pid = int(getattr(selected_win, "pid", 0) or 0)
     did_flip = False
     ok_demo = False
+    ret_rc = 1
     executor.begin_request()
     try:
+        t_tg0 = _time.perf_counter()
         try:
             r1 = executor.execute(
                 GuiAction(kind="toggle", snapshot_id=snap_id, control_id=toggle_ctrl.ctrl_id)
             )
         except Exception as exc:
+            toggle_ms = (_time.perf_counter() - t_tg0) * 1000.0
             did_flip = True
             emit(f"Step 4 (toggle): FAIL exception={type(exc).__name__}: {exc}")
-            return 1
+            ret_rc = 1
+            r1 = None
+        if r1 is not None:
+            toggle_ms = (_time.perf_counter() - t_tg0) * 1000.0
 
-        path_used = "mouse" if r1.used_real_input else "pattern"
-        poll_end = clock() + 2.0
-        after_state = before_state
-        while True:
-            st = be.read_control_state(toggle_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
-            cur = str(st.get("toggle_state") or "").upper()
-            if cur in ("ON", "OFF") and cur != before_state:
-                after_state = cur
-                did_flip = True
-                break
-            if clock() >= poll_end:
-                after_state = cur or before_state
-                break
-            pauser(0.2)
+            path_used = "mouse" if r1.used_real_input else "pattern"
+            t_vf0 = _time.perf_counter()
+            poll_end = clock() + 2.0
+            after_state = before_state
+            while True:
+                st = be.read_control_state(toggle_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
+                cur = str(st.get("toggle_state") or "").upper()
+                if cur in ("ON", "OFF") and cur != before_state:
+                    after_state = cur
+                    did_flip = True
+                    break
+                if clock() >= poll_end:
+                    after_state = cur or before_state
+                    break
+                pauser(0.2)
+            verify_ms = (_time.perf_counter() - t_vf0) * 1000.0
 
-        ok_demo = bool(r1.ok and did_flip)
-        emit(
-            f"Step 4 (toggle '{toggle_name}'): {'PASS' if ok_demo else 'FAIL'} decision={r1.decision} "
-            f"path={path_used} before={before_state} after={after_state} target_hwnd=0x{t_hwnd:x} target_pid={t_pid}"
-        )
-        ret_rc = 0 if ok_demo else 1
-        if confirm_visual or visual_input_fn is not None:
-            _v, v_rc = _prompt_visual_confirmation(
-                f"{toggle_name} switch is back in its original position",
-                demo_passed=ok_demo,
-                input_fn=visual_input_fn,
-                output_fn=emit,
+            ok_demo = bool(r1.ok and did_flip)
+            emit(
+                f"Step 4 (toggle '{toggle_name}'): {'PASS' if ok_demo else 'FAIL'} decision={r1.decision} "
+                f"path={path_used} before={before_state} after={after_state} target_hwnd=0x{t_hwnd:x} target_pid={t_pid}"
             )
-            ret_rc = v_rc if ok_demo else 1
-        return ret_rc
+            ret_rc = 0 if ok_demo else 1
     finally:
         if did_flip or not ok_demo:
+            t_rv0 = _time.perf_counter()
             try:
                 rev = executor.execute(
                     GuiAction(kind="toggle", snapshot_id=snap_id, control_id=toggle_ctrl.ctrl_id)
@@ -828,7 +893,35 @@ def run_gui_demo_toggle(
                 )
             except Exception as rexc:
                 emit(f"Step 5 (revert '{toggle_name}'): FAIL exception={type(rexc).__name__}: {rexc}")
+            revert_ms = (_time.perf_counter() - t_rv0) * 1000.0
         executor.end_request()
+    if confirm_visual or visual_input_fn is not None:
+        _v, v_rc = _prompt_visual_confirmation(
+            f"{toggle_name} switch is back in its original position ({before_state})",
+            demo_passed=ok_demo,
+            input_fn=visual_input_fn,
+            output_fn=emit,
+            timeout_seconds=60.0,
+            prompt_override=f"Is the {toggle_name} switch back in its original position ({before_state})? (yes/no)> ",
+            timeout_preserves_exit=True,
+        )
+        if ok_demo and v_rc != 0:
+            emit("Visual confirmation disagreed with PASS verdict.")
+            ret_rc = 1
+    emit(_format_timing_line(
+        open_page_ms=open_page_ms,
+        find_window_ms=find_win_ms,
+        enum_ms=float(getattr(be, "last_enum_ms", 0.0) or 0.0),
+        nodes=int(getattr(be, "last_node_count", 0) or 0),
+        probe_ms=float(getattr(be, "last_probe_ms", 0.0) or 0.0),
+        probe_controls=int(getattr(be, "last_probe_controls", 0) or 0),
+        probe_calls=int(getattr(be, "last_probe_calls", 0) or 0),
+        toggle_ms=toggle_ms,
+        verify_ms=verify_ms,
+        revert_ms=revert_ms,
+        total_ms=(_time.perf_counter() - t_total0) * 1000.0,
+    ))
+    return ret_rc
 
 
 def run_gui_dump_control(
@@ -884,6 +977,13 @@ def run_gui_dump_control(
         ok, lines = be.dump_app_controls(app_query)
     for ln in lines[: cap + 1]:
         emit(ln)
+    emit(_format_timing_line(
+        enum_ms=float(getattr(be, "last_enum_ms", 0.0) or 0.0),
+        nodes=int(getattr(be, "last_node_count", 0) or 0),
+        probe_ms=float(getattr(be, "last_probe_ms", 0.0) or 0.0),
+        probe_controls=int(getattr(be, "last_probe_controls", 0) or 0),
+        probe_calls=int(getattr(be, "last_probe_calls", 0) or 0),
+    ))
     return 0 if ok else 1
 
 

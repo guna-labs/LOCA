@@ -67,6 +67,8 @@ class GuiActionResult:
     foreground_hwnd: int = 0
     target_hwnd: int = 0
     target_pid: int = 0
+    ms: float = 0.0
+    enum_ms: float = 0.0
 
 
 class GuiActionExecutor:
@@ -139,6 +141,8 @@ class GuiActionExecutor:
         foreground_hwnd: int = 0,
         target_hwnd: int = 0,
         target_pid: int = 0,
+        action_ms: float = 0.0,
+        enum_ms: float = 0.0,
     ) -> None:
         """Appends one JSONL audit line without EVER logging typed text (only length)."""
         try:
@@ -160,6 +164,8 @@ class GuiActionExecutor:
                 "foreground_hwnd": int(foreground_hwnd or 0),
                 "target_hwnd": int(target_hwnd or 0),
                 "target_pid": int(target_pid or 0),
+                "ms": round(float(action_ms or 0.0), 1),
+                "enum_ms": round(float(enum_ms or 0.0), 1),
             }
             self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.audit_log_path, "a", encoding="utf-8") as f:
@@ -200,6 +206,11 @@ class GuiActionExecutor:
         confirm_fn: Callable[[str], str] | None = None,
     ) -> GuiActionResult:
         """Runs a single GUI action strictly through enabled/consent -> stale -> stop -> gate -> execute -> verify -> audit."""
+        import time as _time
+        try:
+            _t_act0 = _time.perf_counter()
+        except Exception:
+            _t_act0 = 0.0
         if action.kind not in ACTION_KINDS:
             return GuiActionResult(ok=False, decision=REFUSE, reason=f"Unknown action kind '{action.kind}'.", message=f"Refused unknown action '{action.kind}'.")
 
@@ -388,7 +399,16 @@ class GuiActionExecutor:
                 verified_status = "unverified"
                 verify_note = " (TextPattern unavailable.)"
 
-        # 8. Audit log (never logs typed text; includes foreground process & HWND/PID)
+        try:
+            act_ms = (_time.perf_counter() - _t_act0) * 1000.0 if _t_act0 else 0.0
+        except Exception:
+            act_ms = 0.0
+        try:
+            en_ms = float(getattr(self.backend, "last_enum_ms", 0.0) or 0.0)
+        except Exception:
+            en_ms = 0.0
+
+        # 8. Audit log (never logs typed text; includes foreground process, HWND/PID & timing ms)
         self._write_audit(
             action=action,
             control=control,
@@ -401,6 +421,8 @@ class GuiActionExecutor:
             foreground_hwnd=fg_hwnd,
             target_hwnd=t_hwnd,
             target_pid=t_pid,
+            action_ms=act_ms,
+            enum_ms=en_ms,
         )
         return GuiActionResult(
             ok=ok,
@@ -417,6 +439,8 @@ class GuiActionExecutor:
             foreground_hwnd=fg_hwnd,
             target_hwnd=t_hwnd,
             target_pid=t_pid,
+            ms=round(act_ms, 1),
+            enum_ms=round(en_ms, 1),
         )
 
     def _read_state_safe(self, control_id: int | None) -> dict[str, Any]:
