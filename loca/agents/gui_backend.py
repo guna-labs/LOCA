@@ -2028,6 +2028,8 @@ class GuiBackend:
             return False, ["Please specify an app name."]
         cap = max(1, min(150, int(limit or 60)))
         match_low = str(match or "").strip().lower()
+        if self.is_blocked_app(app_query, app_query, ""):
+            return False, [f"Refused: '{app_query}' is a blocked app."]
         found_wins = self.find_app_windows(app_query, max_results=1)
         if not found_wins:
             return False, [f"No visible allowed window found matching '{app_query}'."]
