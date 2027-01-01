@@ -75,6 +75,7 @@ def test_gui_demo_end_to_end_real_app_agent_and_failure(tmp_path: Path):
         active_window=notepad_win,
         value_set_is_noop=True,
     )
+    fake_be.allow_existing_notepad_for_test = True
     store = ConsentStore(tmp_path / "consent.json")
     outs: list[str] = []
     now = [0.0]

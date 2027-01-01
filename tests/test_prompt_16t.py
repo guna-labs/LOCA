@@ -204,6 +204,7 @@ def test_honest_verification_for_ctrl_a_and_type_text_and_demo(tmp_path: Path):
         active_window=NOTEPAD_WIN,
         has_text_pattern=False,
     )
+    be_notp.allow_existing_notepad_for_test = True
     cfg = Settings(
         app_name="LOCA",
         log_level="INFO",

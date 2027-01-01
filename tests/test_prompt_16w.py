@@ -200,6 +200,7 @@ def test_demo_picks_document_not_titlebar_refuses_nonempty_and_runs_clean(tmp_pa
         active_window=NOTEPAD_WIN,
         value_set_is_noop=True,
     )
+    be_ok.allow_existing_notepad_for_test = True
     outs_ok: list[str] = []
     now2 = [0.0]
     rc_ok = main_mod.run_gui_demo(

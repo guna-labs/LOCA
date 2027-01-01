@@ -62,6 +62,9 @@ class GuiActionResult:
     message: str = ""
     verified: str = "verified"  # "verified" | "failed" | "unverified"
     foreground_process: str = ""
+    foreground_hwnd: int = 0
+    target_hwnd: int = 0
+    target_pid: int = 0
 
 
 class GuiActionExecutor:
@@ -108,14 +111,17 @@ class GuiActionExecutor:
         except Exception:
             pass
 
-    def _get_fg_proc(self) -> str:
+    def _get_fg_info(self) -> tuple[int, str]:
         if hasattr(self.backend, "get_foreground_info"):
             try:
-                _h, proc, _t, _b = self.backend.get_foreground_info()
-                return str(proc or "")
+                hwnd, proc, _t, _b = self.backend.get_foreground_info()
+                return int(hwnd or 0), str(proc or "")
             except Exception:
-                return ""
-        return ""
+                return 0, ""
+        return 0, ""
+
+    def _get_fg_proc(self) -> str:
+        return self._get_fg_info()[1]
 
     def _write_audit(
         self,
@@ -128,6 +134,9 @@ class GuiActionExecutor:
         before: dict[str, Any],
         after: dict[str, Any],
         foreground_process: str = "",
+        foreground_hwnd: int = 0,
+        target_hwnd: int = 0,
+        target_pid: int = 0,
     ) -> None:
         """Appends one JSONL audit line without EVER logging typed text (only length)."""
         try:
@@ -146,6 +155,9 @@ class GuiActionExecutor:
                 "after": after,
                 "text_length": len(action.text) if action.kind in ("type_text", "set_value") else 0,
                 "foreground_process": foreground_process,
+                "foreground_hwnd": int(foreground_hwnd or 0),
+                "target_hwnd": int(target_hwnd or 0),
+                "target_pid": int(target_pid or 0),
             }
             self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.audit_log_path, "a", encoding="utf-8") as f:
@@ -234,6 +246,30 @@ class GuiActionExecutor:
         elif hasattr(self.backend, "get_snapshot_window"):
             window = self.backend.get_snapshot_window(action.snapshot_id)
 
+        # 3b. Window identity check (HWND + PID, never title)
+        t_hwnd = int(getattr(window, "hwnd", 0) or 0) if window is not None else 0
+        t_pid = int(getattr(window, "pid", 0) or 0) if window is not None else 0
+        if window is not None and hasattr(self.backend, "verify_window_identity"):
+            id_ok, id_msg = self.backend.verify_window_identity(window)
+            if not id_ok:
+                fg_h, fg_p = self._get_fg_info()
+                res = GuiActionResult(
+                    ok=False,
+                    decision=REFUSE,
+                    reason="window_changed",
+                    verified="failed",
+                    message=id_msg or "target window is gone or changed",
+                    foreground_process=fg_p,
+                    foreground_hwnd=fg_h,
+                    target_hwnd=t_hwnd,
+                    target_pid=t_pid,
+                )
+                self._write_audit(
+                    action=action, control=control, decision=REFUSE, reason="window_changed", ok=False,
+                    before={}, after={}, foreground_process=fg_p, foreground_hwnd=fg_h, target_hwnd=t_hwnd, target_pid=t_pid,
+                )
+                return res
+
         # 4. Gate classification
         gate = classify(action, control, window, blocked_apps=self.blocked_apps)
         if gate.decision == REFUSE:
@@ -279,7 +315,7 @@ class GuiActionExecutor:
             elif hasattr(self.backend, "read_control_text"):
                 before_text = self.backend.read_control_text(action.control_id)
         wins_before = self._snapshot_allowed_titles()
-        fg_proc = self._get_fg_proc()
+        fg_hwnd, fg_proc = self._get_fg_info()
 
         # Determine real input banner (type_text in auto mode uses ValuePattern or focus+unicode text, no mouse click)
         force_mouse = self.gui_input_mode == "mouse" or action.kind in ("double_click", "right_click", "hover", "scroll")
@@ -349,7 +385,7 @@ class GuiActionExecutor:
                 verified_status = "unverified"
                 verify_note = " (TextPattern unavailable.)"
 
-        # 8. Audit log (never logs typed text; includes foreground process)
+        # 8. Audit log (never logs typed text; includes foreground process & HWND/PID)
         self._write_audit(
             action=action,
             control=control,
@@ -359,6 +395,9 @@ class GuiActionExecutor:
             before=before,
             after=after,
             foreground_process=fg_proc,
+            foreground_hwnd=fg_hwnd,
+            target_hwnd=t_hwnd,
+            target_pid=t_pid,
         )
         return GuiActionResult(
             ok=ok,
@@ -372,6 +411,9 @@ class GuiActionExecutor:
             message=(msg or ("Action completed." if ok else "Action failed.")) + verify_note,
             verified=verified_status,
             foreground_process=fg_proc,
+            foreground_hwnd=fg_hwnd,
+            target_hwnd=t_hwnd,
+            target_pid=t_pid,
         )
 
     def _read_state_safe(self, control_id: int | None) -> dict[str, Any]:

@@ -335,7 +335,15 @@ def run_gui_demo(
         blocked_apps=config.brain.screen_blocked_apps,
     )
     agent = app_agent if app_agent is not None else AppAgent(settings=config, stop_flag=stop_flag)
-    emit("Note: close any existing Notepad window holding unsaved text before running --gui-demo.")
+    # Refuse if any Notepad window already exists before Step 1
+    pre_notepad = [
+        w for w in (be.list_windows() or [])
+        if "notepad" in (w.process_name or "").lower()
+    ]
+    if pre_notepad and not getattr(be, "allow_existing_notepad_for_test", False):
+        emit("Notepad already holds text: close it without saving and run the demo again")
+        return 1
+
     open_tool = next(t for t in agent.tools() if t.name == "open_app")
     open_res = open_tool.handler(app="notepad")
     emit(f"Step 1 (open Notepad): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
@@ -345,6 +353,10 @@ def run_gui_demo(
     deadline = clock() + 5.0
     read_res = None
     while True:
+        post_notepad = [w for w in (be.list_windows() or []) if "notepad" in (w.process_name or "").lower()]
+        if len(post_notepad) > 1:
+            emit("SKIPPED: more than one Notepad window detected; aborting demo.")
+            return 1
         read_res = be.read_window("Notepad", goal="text editor")
         if read_res.ok:
             break
@@ -371,7 +383,10 @@ def run_gui_demo(
     if edit_ctrl is None or edit_ctrl.ctrl_id is None:
         emit("Step 2 (find edit control): FAIL - no edit/document control found")
         return 1
-    emit(f"Step 2 (observe Notepad): PASS - snapshot={read_res.snapshot_id} edit_id={edit_ctrl.ctrl_id}")
+    win_obj = be.get_snapshot_window(read_res.snapshot_id) if hasattr(be, "get_snapshot_window") else None
+    t_hwnd = int(getattr(win_obj, "hwnd", 0) or 0)
+    t_pid = int(getattr(win_obj, "pid", 0) or 0)
+    emit(f"Step 2 (observe Notepad): PASS - snapshot={read_res.snapshot_id} edit_id={edit_ctrl.ctrl_id} target_hwnd=0x{t_hwnd:x} target_pid={t_pid}")
 
     def _status_label(res: Any) -> str:
         if getattr(res, "reason", "") == "skipped_stopped":
@@ -382,38 +397,65 @@ def run_gui_demo(
             return "UNVERIFIED"
         return "PASS"
 
+    def _fmt_ids(res: Any) -> str:
+        return (
+            f"target_hwnd=0x{getattr(res, 'target_hwnd', t_hwnd):x} target_pid={getattr(res, 'target_pid', t_pid)} "
+            f"fg_hwnd=0x{getattr(res, 'foreground_hwnd', 0):x} fg={getattr(res, 'foreground_process', '')}"
+        )
+
     init_state = be.read_control_state(edit_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
     if init_state.get("value_length", 0) > 0:
         emit("Notepad already holds text: close it without saving and run the demo again")
         return 1
 
+    failed_any = False
+    type_res = key_res = right_res = append_res = None
     executor.begin_request()
     try:
         type_res = executor.execute(
             GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
         )
-        emit(
-            f"Step 3 (type_text): {_status_label(type_res)} fg={type_res.foreground_process} "
-            f"before={type_res.before} after={type_res.after} - {type_res.message}"
-        )
+        lbl3 = _status_label(type_res)
+        emit(f"Step 3 (type_text): {lbl3} {_fmt_ids(type_res)} before={type_res.before} after={type_res.after} - {type_res.message}")
+        if lbl3 == "FAIL":
+            failed_any = True
 
-        key_res = executor.execute(
-            GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="ctrl+a")
-        )
-        emit(f"Step 4 (press_key ctrl+a): {_status_label(key_res)} fg={key_res.foreground_process} - {key_res.message}")
+        if failed_any:
+            emit("Step 4 (press_key ctrl+a): SKIPPED (earlier step failed)")
+            emit("Step 4b (press_key right): SKIPPED (earlier step failed)")
+            emit("Step 5 (append ' 123'): SKIPPED (earlier step failed)")
+        else:
+            key_res = executor.execute(
+                GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="ctrl+a")
+            )
+            lbl4 = _status_label(key_res)
+            emit(f"Step 4 (press_key ctrl+a): {lbl4} {_fmt_ids(key_res)} - {key_res.message}")
+            if lbl4 == "FAIL":
+                failed_any = True
 
-        right_res = executor.execute(
-            GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="right")
-        )
-        emit(f"Step 4b (press_key right): {_status_label(right_res)} fg={right_res.foreground_process} - {right_res.message}")
+        if not failed_any:
+            right_res = executor.execute(
+                GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="right")
+            )
+            lbl4b = _status_label(right_res)
+            if lbl4b == "FAIL" and hasattr(be, "bring_to_foreground") and t_hwnd:
+                be.bring_to_foreground(t_hwnd)
+                right_res = executor.execute(
+                    GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="right")
+                )
+                lbl4b = _status_label(right_res)
+            emit(f"Step 4b (press_key right): {lbl4b} {_fmt_ids(right_res)} - {right_res.message}")
+            if lbl4b == "FAIL":
+                failed_any = True
 
-        append_res = executor.execute(
-            GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text=" 123")
-        )
-        emit(
-            f"Step 5 (append ' 123'): {_status_label(append_res)} fg={append_res.foreground_process} "
-            f"before={append_res.before} after={append_res.after} - {append_res.message}"
-        )
+        if not failed_any:
+            append_res = executor.execute(
+                GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text=" 123")
+            )
+            lbl5 = _status_label(append_res)
+            emit(f"Step 5 (append ' 123'): {lbl5} {_fmt_ids(append_res)} before={append_res.before} after={append_res.after} - {append_res.message}")
+            if lbl5 == "FAIL":
+                failed_any = True
 
         if hasattr(be, "read_control_lengths_diag"):
             ld = be.read_control_lengths_diag(edit_ctrl.ctrl_id)
@@ -429,12 +471,147 @@ def run_gui_demo(
         emit(f"Foreground after demo: {fp} (blocked={fb})")
 
     emit("Notepad text is unsaved and can be discarded.")
-    all_ok = (
-        type_res.ok and key_res.ok and right_res.ok and append_res.ok
-        and type_res.verified != "failed" and key_res.verified != "failed"
-        and right_res.verified != "failed" and append_res.verified != "failed"
+    return 0 if not failed_any else 1
+
+
+def run_gui_demo_toggle(
+    toggle_name: str = "Night light",
+    config: Settings | None = None,
+    *,
+    sys_win_agent: Any | None = None,
+    backend: Any | None = None,
+    consent_store: Any | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    mono_fn: Callable[[], float] | None = None,
+    audit_log_path: Path | None = None,
+) -> int:
+    """Dev command: opens Night light page, toggles named TogglePattern control, verifies flip, ALWAYS reverts in finally."""
+    import time as _time
+    from loca.agents.gui_actions import GuiAction, GuiActionExecutor
+    from loca.agents.gui_backend import GuiBackend
+    from loca.agents.gui_gate import normalize_control_name
+    from loca.agents.system_windows import SystemWindowsAgent
+    from loca.utils.consent import ConsentStore
+
+    emit = output_fn or print
+    pauser = sleep_fn or _time.sleep
+    clock = mono_fn or _time.monotonic
+    store = consent_store if consent_store is not None else ConsentStore()
+    cfg = config if config is not None else load_config()
+
+    ok_consent, consent_rc = ensure_gui_consent_cli(
+        store,
+        gui_actions_enabled=cfg.brain.gui_actions_enabled,
+        input_fn=input_fn,
+        output_fn=emit,
     )
-    return 0 if all_ok else 1
+    if not ok_consent:
+        return consent_rc
+
+    stop_flag = StopFlag()
+    be = backend if backend is not None else GuiBackend(
+        title_apps=cfg.brain.screen_title_apps,
+        blocked_apps=cfg.brain.screen_blocked_apps,
+    )
+    executor = GuiActionExecutor(
+        backend=be,
+        gui_actions_enabled=cfg.brain.gui_actions_enabled,
+        gui_input_mode=cfg.brain.gui_input_mode,
+        consent_store=store,
+        stop_flag=stop_flag,
+        audit_log_path=audit_log_path,
+        output_fn=emit,
+        blocked_apps=cfg.brain.screen_blocked_apps,
+    )
+    win_agent = sys_win_agent if sys_win_agent is not None else SystemWindowsAgent()
+    osp_tool = next(t for t in win_agent.tools() if t.name == "open_settings_page")
+    open_res = osp_tool.handler(page="nightlight")
+    emit(f"Step 1 (open nightlight settings): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
+    if not open_res.ok:
+        return 1
+
+    deadline = clock() + 5.0
+    read_res = None
+    while True:
+        read_res = be.read_window("Settings", goal=toggle_name)
+        if read_res.ok:
+            break
+        if clock() >= deadline:
+            emit("FAIL: Settings window not found")
+            return 1
+        pauser(0.25)
+
+    want_norm = normalize_control_name(toggle_name)
+    toggle_ctrl = next(
+        (
+            c for c in read_res.controls
+            if normalize_control_name(c.name) == want_norm
+            and c.toggle_state is not None
+            and str(c.toggle_state).upper() in ("ON", "OFF")
+            and c.ctrl_id is not None
+        ),
+        None,
+    )
+    if toggle_ctrl is None:
+        emit("FAIL: cannot read state")
+        return 1
+
+    before_state = str(toggle_ctrl.toggle_state).upper()
+    win_obj = be.get_snapshot_window(read_res.snapshot_id) if hasattr(be, "get_snapshot_window") else None
+    t_hwnd = int(getattr(win_obj, "hwnd", 0) or 0)
+    t_pid = int(getattr(win_obj, "pid", 0) or 0)
+    did_flip = False
+    ok_demo = False
+    executor.begin_request()
+    try:
+        try:
+            r1 = executor.execute(
+                GuiAction(kind="toggle", snapshot_id=read_res.snapshot_id, control_id=toggle_ctrl.ctrl_id)
+            )
+        except Exception as exc:
+            did_flip = True
+            emit(f"Step 4 (toggle): FAIL exception={type(exc).__name__}: {exc}")
+            return 1
+
+        path_used = "mouse" if r1.used_real_input else "pattern"
+        poll_end = clock() + 2.0
+        after_state = before_state
+        while True:
+            st = be.read_control_state(toggle_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
+            cur = str(st.get("toggle_state") or "").upper()
+            if cur in ("ON", "OFF") and cur != before_state:
+                after_state = cur
+                did_flip = True
+                break
+            if clock() >= poll_end:
+                after_state = cur or before_state
+                break
+            pauser(0.2)
+
+        ok_demo = bool(r1.ok and did_flip)
+        emit(
+            f"Step 4 (toggle '{toggle_name}'): {'PASS' if ok_demo else 'FAIL'} decision={r1.decision} "
+            f"path={path_used} before={before_state} after={after_state} target_hwnd=0x{t_hwnd:x} target_pid={t_pid}"
+        )
+        return 0 if ok_demo else 1
+    finally:
+        if did_flip or not ok_demo:
+            try:
+                rev = executor.execute(
+                    GuiAction(kind="toggle", snapshot_id=read_res.snapshot_id, control_id=toggle_ctrl.ctrl_id)
+                )
+                rev_st = be.read_control_state(toggle_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
+                final_state = str(rev_st.get("toggle_state") or "UNKNOWN").upper()
+                rev_path = "mouse" if rev.used_real_input else "pattern"
+                emit(
+                    f"Step 5 (revert '{toggle_name}'): {'PASS' if final_state == before_state else 'FAIL'} "
+                    f"decision={rev.decision} path={rev_path} final={final_state} target_hwnd=0x{t_hwnd:x} target_pid={t_pid}"
+                )
+            except Exception as rexc:
+                emit(f"Step 5 (revert '{toggle_name}'): FAIL exception={type(rexc).__name__}: {rexc}")
+        executor.end_request()
 
 
 def run_gui_dump_control(
@@ -619,6 +796,14 @@ def main(lock_path: Any | None = None) -> int:
         help="Developer desktop check: open Notepad, type 'LOCA gui demo', verify value length, press ctrl+a (requires gui_actions_enabled + consent).",
     )
     parser.add_argument(
+        "--gui-demo-toggle",
+        nargs="?",
+        const="Night light",
+        default=None,
+        metavar="NAME",
+        help="Developer desktop check: open Night light settings, toggle NAME, verify flip, and revert (default: Night light).",
+    )
+    parser.add_argument(
         "--gui-dump-menu",
         default=None,
         metavar="FOLDER",
@@ -779,9 +964,11 @@ def main(lock_path: Any | None = None) -> int:
                 print(f"Saved screen dump to {out_path}")
             return 0
 
-        if args.gui_demo or args.gui_dump_menu is not None or args.gui_dump_control is not None:
+        if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None:
             if args.gui_demo:
                 return run_gui_demo(config)
+            if args.gui_demo_toggle is not None:
+                return run_gui_demo_toggle(args.gui_demo_toggle, config)
             if args.gui_dump_control is not None:
                 return run_gui_dump_control(args.gui_dump_control, config)
             return run_gui_dump_menu(args.gui_dump_menu, config)

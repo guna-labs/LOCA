@@ -279,6 +279,8 @@ class WindowInfo:
     is_elevated: bool = False
     is_secure_desktop: bool = False
     is_blocked: bool = False
+    hwnd: int = 0
+    pid: int = 0
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,7 @@ class ControlInfo:
     automation_id: str = ""
     class_name: str = ""
     tree_pos: int = -1
+    sibling_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -913,31 +916,52 @@ class GuiBackend:
             return None, None
         return pair[0], self._resolve_live_uia_node(pair[0])
 
+    def verify_window_identity(self, window: WindowInfo | None) -> tuple[bool, str]:
+        """Verifies native HWND is still valid and belongs to the exact same PID (never uses title)."""
+        if window is None:
+            return True, ""
+        hwnd = int(getattr(window, "hwnd", 0) or 0)
+        expected_pid = int(getattr(window, "pid", 0) or 0)
+        if not hwnd:
+            return True, ""
+        try:
+            user32 = ctypes.windll.user32
+            if not user32.IsWindow(hwnd):
+                return False, "target window is gone or changed"
+            if expected_pid > 0:
+                cur_pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(cur_pid))
+                if int(cur_pid.value) != expected_pid:
+                    return False, "target window is gone or changed"
+            return True, ""
+        except Exception:
+            return False, "target window is gone or changed"
+
     def _resolve_live_uia_node(self, target: ControlInfo) -> Any:
-        """Re-resolves a control from the current live UIA tree using stable properties (never cached COM handle)."""
+        """Re-resolves a control INSIDE target HWND using stable properties only (NEVER window titles)."""
         if target is None:
             return None
         win_info = self.get_snapshot_window(getattr(self, "current_snapshot_id", 0))
         if win_info is None:
             return None
+        id_ok, _id_msg = self.verify_window_identity(win_info)
+        if not id_ok:
+            return None
         try:
-            root = self._uia.GetRootControl()
             win_node = None
-            target_title_clean = (win_info.title or "").strip().lstrip("*").strip().lower()
-            for w in root.GetChildren() or []:
-                try:
-                    w_title = (w.Name or "").strip()
-                    w_clean = w_title.lstrip("*").strip().lower()
-                    if w_title == win_info.title or (target_title_clean and w_clean == target_title_clean):
-                        win_node = w
-                        break
-                except Exception:
-                    continue
+            hwnd = int(getattr(win_info, "hwnd", 0) or 0)
+            if hwnd and hasattr(self._uia, "ControlFromHandle"):
+                win_node = self._uia.ControlFromHandle(hwnd)
             if win_node is None:
                 return None
             q: deque[Any] = deque([win_node])
             visited = 0
+            sig_seen = 0
             fallback_node = None
+            target_type = target.control_type.strip().lower()
+            target_cls = target.class_name.strip()
+            target_aid = target.automation_id.strip()
+            target_sib = int(getattr(target, "sibling_index", 0) or 0)
             while q and visited < MAX_TREE_VISIT:
                 node = q.popleft()
                 visited += 1
@@ -946,11 +970,17 @@ class GuiBackend:
                     c_name = (node.Name or "").strip()
                     c_aid = str(getattr(node, "AutomationId", "") or "").strip()
                     c_cls = str(getattr(node, "ClassName", "") or "").strip()
-                    if c_type == target.control_type.strip().lower() and c_name == target.name:
-                        if target.automation_id and c_aid == target.automation_id:
+                    if (
+                        c_type == target_type
+                        and c_name == target.name
+                        and (not target_cls or c_cls == target_cls)
+                        and (not target_aid or c_aid == target_aid)
+                    ):
+                        if sig_seen == target_sib:
                             return node
-                        if fallback_node is None and (not target.class_name or c_cls == target.class_name):
+                        if fallback_node is None:
                             fallback_node = node
+                        sig_seen += 1
                     for ch in node.GetChildren() or []:
                         q.append(ch)
                 except Exception:
@@ -1268,28 +1298,65 @@ class GuiBackend:
         except Exception:
             return 0, "unknown", "(hidden)", False
 
-    def ensure_foreground(self, window: WindowInfo | None, *, timeout_seconds: float = 2.0) -> tuple[bool, str]:
-        """Restores target if minimized, brings to foreground, verifies hwnd & non-blocked fg process."""
+    def bring_to_foreground(self, hwnd: int, *, timeout_seconds: float = 2.0) -> tuple[bool, str, str]:
+        """Restores if minimized, tries SetForegroundWindow then AttachThreadInput; verifies GetForegroundWindow()==hwnd."""
         import time as _time
-        target_hwnd = int(getattr(self, "_active_hwnd", 0) or 0)
+        target_hwnd = int(hwnd or 0)
+        if not target_hwnd:
+            return False, "none", "target window handle is missing"
         user32 = ctypes.windll.user32
-        if target_hwnd:
-            try:
-                if user32.IsIconic(target_hwnd):
-                    user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(target_hwnd)
-            except Exception:
-                pass
+        kernel32 = ctypes.windll.kernel32
+        method = "SetForegroundWindow"
+        try:
+            if user32.IsIconic(target_hwnd):
+                user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(target_hwnd)
+        except Exception:
+            pass
         deadline = _time.monotonic() + max(0.0, float(timeout_seconds))
+        attached = False
         while True:
-            fg_hwnd, fg_proc, _fg_title, fg_blocked = self.get_foreground_info()
-            if fg_blocked:
-                return False, f"foreground window is a blocked app ({fg_proc})"
-            if not target_hwnd or fg_hwnd == target_hwnd:
-                return True, ""
+            fg_hwnd, fg_proc, _fg_title, _fg_blocked = self.get_foreground_info()
+            if fg_hwnd == target_hwnd:
+                return True, method, ""
+            if not attached and fg_hwnd and fg_hwnd != target_hwnd:
+                attached = True
+                method = "AttachThreadInput"
+                cur_tid = kernel32.GetCurrentThreadId()
+                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
+                did_attach = False
+                try:
+                    if fg_tid and fg_tid != cur_tid:
+                        did_attach = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+                    user32.SetForegroundWindow(target_hwnd)
+                except Exception:
+                    pass
+                finally:
+                    if did_attach:
+                        try:
+                            user32.AttachThreadInput(cur_tid, fg_tid, False)
+                        except Exception:
+                            pass
+                fg_hwnd2, fg_proc2, _t2, _b2 = self.get_foreground_info()
+                if fg_hwnd2 == target_hwnd:
+                    return True, method, ""
             if _time.monotonic() >= deadline:
-                return False, f"target window is not in the foreground (foreground: {fg_proc})"
+                return False, method, f"target window is not in the foreground (foreground: {fg_proc})"
             _time.sleep(0.1)
+
+    def ensure_foreground(self, window: WindowInfo | None, *, timeout_seconds: float = 2.0) -> tuple[bool, str]:
+        """Restores target, brings to foreground via bring_to_foreground, verifies non-blocked foreground process."""
+        target_hwnd = int((getattr(window, "hwnd", 0) if window is not None else 0) or getattr(self, "_active_hwnd", 0) or 0)
+        if target_hwnd:
+            ok_fg, _method, fg_reason = self.bring_to_foreground(target_hwnd, timeout_seconds=timeout_seconds)
+            if not ok_fg:
+                return False, fg_reason
+        fg_hwnd, fg_proc, _fg_title, fg_blocked = self.get_foreground_info()
+        if fg_blocked:
+            return False, f"foreground window is a blocked app ({fg_proc})"
+        if target_hwnd and fg_hwnd != target_hwnd:
+            return False, f"target window is not in the foreground (foreground: {fg_proc})"
+        return True, ""
 
     def verify_point_in_target_window(self, x: int, y: int) -> bool:
         """Checks that the window owning (x, y) matches the target top-level window handle."""
@@ -1364,29 +1431,40 @@ class GuiBackend:
         )
         return False, None, diag
 
-    def read_control_text_with_diag(self, control_id: int | None) -> tuple[str | None, str]:
-        """Re-resolves live control and reads TextPattern first, then ValuePattern; returns (text_or_none, error_diag)."""
-        _ctrl, node = self._get_uia_node_for_control(control_id)
-        if node is None:
-            return None, "control could not be re-resolved"
+    def read_control_text_with_diag(
+        self,
+        control_id: int | None,
+        *,
+        max_attempts: int = 3,
+        retry_delay: float = 0.2,
+    ) -> tuple[str | None, str]:
+        """Re-resolves live control inside HWND; tries TextPattern then ValuePattern up to 3 attempts 200ms apart."""
+        import time as _time
         errors: list[str] = []
-        pats = supported_patterns(node, self._uia)
-        if "TextPattern" in pats:
-            try:
-                tp = node.GetPattern(self._uia.PatternId.TextPattern)
-                return str(tp.DocumentRange.GetText(-1) or ""), ""
-            except Exception as exc:
-                errors.append(f"TextPattern={type(exc).__name__}: {exc}")
-        else:
-            errors.append("TextPattern=not_supported")
-        if "ValuePattern" in pats:
-            try:
-                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
-                return str(vp.Value or ""), ""
-            except Exception as exc:
-                errors.append(f"ValuePattern={type(exc).__name__}: {exc}")
-        else:
-            errors.append("ValuePattern=not_supported")
+        for attempt in range(max(1, int(max_attempts))):
+            _ctrl, node = self._get_uia_node_for_control(control_id)
+            if node is None:
+                errors.append(f"attempt {attempt + 1}: control could not be re-resolved")
+            else:
+                pats = supported_patterns(node, self._uia)
+                if "TextPattern" in pats:
+                    try:
+                        tp = node.GetPattern(self._uia.PatternId.TextPattern)
+                        return str(tp.DocumentRange.GetText(-1) or ""), ""
+                    except Exception as exc:
+                        errors.append(f"TextPattern={type(exc).__name__}: {exc}")
+                else:
+                    errors.append("TextPattern=not_supported")
+                if "ValuePattern" in pats:
+                    try:
+                        vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+                        return str(vp.Value or ""), ""
+                    except Exception as exc:
+                        errors.append(f"ValuePattern={type(exc).__name__}: {exc}")
+                else:
+                    errors.append("ValuePattern=not_supported")
+            if attempt + 1 < max_attempts:
+                _time.sleep(retry_delay)
         return None, "; ".join(errors)
 
     def read_control_lengths_diag(self, control_id: int | None) -> dict[str, Any]:
@@ -1666,7 +1744,48 @@ class FakeGuiBackend:
             f"foreground={fg_proc} fg_title={fg_title} fg_blocked={fg_blocked}."
         )
 
-    def read_control_text_with_diag(self, control_id: int | None) -> tuple[str | None, str]:
+    def verify_window_identity(self, window: WindowInfo | None) -> tuple[bool, str]:
+        if not getattr(self, "window_alive", True):
+            return False, "target window is gone or changed"
+        if window is not None and getattr(window, "pid", 0):
+            cur_pid = getattr(self, "current_hwnd_pid", None)
+            if cur_pid is not None and int(cur_pid) != int(window.pid):
+                return False, "target window is gone or changed"
+        return True, ""
+
+    def bring_to_foreground(self, hwnd: int, *, timeout_seconds: float = 2.0) -> tuple[bool, str, str]:
+        if self.minimized and self.can_activate:
+            self.minimized = False
+            self.restored_count += 1
+        if self.fg_hwnd == hwnd:
+            return True, "already_foreground", ""
+        if not self.can_activate:
+            return False, "none", f"target window is not in the foreground (foreground: {self.fg_process})"
+        if getattr(self, "set_fg_succeeds", True):
+            self.fg_hwnd = hwnd
+            self.fg_process = self.active_window.process_name
+            self.fg_title = self.active_window.title
+            return True, "SetForegroundWindow", ""
+        if getattr(self, "attach_thread_succeeds", False):
+            self.fg_hwnd = hwnd
+            self.fg_process = self.active_window.process_name
+            self.fg_title = self.active_window.title
+            return True, "AttachThreadInput", ""
+        return False, "AttachThreadInput", f"target window is not in the foreground (foreground: {self.fg_process})"
+
+    def read_control_text_with_diag(
+        self,
+        control_id: int | None,
+        *,
+        max_attempts: int = 3,
+        retry_delay: float = 0.2,
+    ) -> tuple[str | None, str]:
+        fail_left = int(getattr(self, "read_back_fail_count", 0) or 0)
+        if fail_left > 0:
+            self.read_back_fail_count = fail_left - 1
+            if max_attempts > 1:
+                return self.read_control_text_with_diag(control_id, max_attempts=max_attempts - 1, retry_delay=retry_delay)
+            return None, "TextPattern=COMError: transient read failure; ValuePattern=COMError: transient"
         if getattr(self, "unreadable_text", False):
             return None, "TextPattern=COMError: unavailable; ValuePattern=COMError: unavailable"
         if control_id is None or control_id not in self.values:

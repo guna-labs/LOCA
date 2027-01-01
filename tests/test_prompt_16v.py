@@ -163,6 +163,7 @@ def test_supported_patterns_single_function_and_demo_step5_append(tmp_path: Path
         has_text_pattern=True,
         select_on_ctrl_a=True,
     )
+    be.allow_existing_notepad_for_test = True
     cfg = Settings(
         app_name="LOCA",
         log_level="INFO",

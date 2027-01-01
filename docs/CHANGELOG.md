@@ -2327,3 +2327,24 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 16X: Stable window identity, verified foreground acquisition, fail-fast demo, night-light toggle demo (2027-01-01)
+
+### Created
+- tests/test_prompt_16x.py :: Added 10 tests covering HWND/PID window identity, title-free live re-resolution, AttachThreadInput fallback, fail-fast demo, Notepad existing/2-window guards, read-back retries, toggle demo selection/revert/unknown/exception/mouse mode, and HWND/PID audit instrumentation
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 16X design note on HWND/PID identity, foreground acquisition, read-back retries, fail-fast demo, and toggle demo
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16X and added Prompt 16X Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16X rules for stable HWND/PID identity, AttachThreadInput foreground acquisition, fail-fast demo, and toggle revert
+- loca/__main__.py :: Updated run_gui_demo() with existing-Notepad refusal, 2-window abort, fail-fast SKIPPED steps, Step 4b retry, HWND/PID output; added run_gui_demo_toggle() and --gui-demo-toggle CLI flag
+- loca/agents/gui_actions.py :: Added window identity check, target_hwnd/target_pid/foreground_hwnd fields to GuiActionResult and audit log
+- loca/agents/gui_backend.py :: Added hwnd/pid/sibling_index, verify_window_identity(), title-free _resolve_live_uia_node(), bring_to_foreground() with AttachThreadInput fallback, 3x read-back retries, and FakeGuiBackend support
+- tests/test_prompt_16s.py :: Set allow_existing_notepad_for_test=True on pre-populated Notepad fake backend
+- tests/test_prompt_16t.py :: Set allow_existing_notepad_for_test=True on pre-populated Notepad fake backend
+- tests/test_prompt_16v.py :: Set allow_existing_notepad_for_test=True on pre-populated Notepad fake backend
+- tests/test_prompt_16w.py :: Set allow_existing_notepad_for_test=True on pre-populated Notepad fake backend
+
+### Deleted
+- none
