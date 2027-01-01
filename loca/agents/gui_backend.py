@@ -1306,6 +1306,7 @@ class GuiBackend:
         if not id_ok:
             return None
         try:
+            hwnd = int(getattr(win_info, "hwnd", 0) or 0)
             enum_items = enumerate_controls(
                 hwnd,
                 max_depth=DEFAULT_ENUMERATE_MAX_DEPTH,

@@ -205,7 +205,7 @@ def test_gui_demo_fail_fast_skips_remaining_steps_and_logs_ids(tmp_path: Path):
     assert any("Step 4 (press_key ctrl+a): SKIPPED" in ln for ln in outs)
     assert any("Step 4b (press_key right): SKIPPED" in ln for ln in outs)
     assert any("Step 5 (append ' 123'): SKIPPED" in ln for ln in outs)
-    assert len(be.real_inputs_sent) == 1  # only Step 3 ran
+    assert len(be.actions_log) == 2  # set_value + single type_text step (Steps 4, 4b, 5 skipped)
     entries = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert entries
     assert entries[0]["target_hwnd"] == 0xAAA

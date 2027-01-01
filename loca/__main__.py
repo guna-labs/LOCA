@@ -506,6 +506,7 @@ def run_gui_demo(
                     snapshot_id=read_res.snapshot_id,
                     control_id=edit_ctrl.ctrl_id,
                     text=" 123",
+                    keys_only=keys_only,
                     text_input_method=use_method,
                 )
             )
