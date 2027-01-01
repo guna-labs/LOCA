@@ -353,16 +353,29 @@ def run_gui_demo(
             return 1
         pauser(0.25)
 
-    edit_ctrl = next(
-        (c for c in read_res.controls if c.control_type.lower() in ("edit", "document")),
-        None,
+    # Pick editor strictly: Edit or Document (never TitleBar), preferring class containing RichEdit or Edit
+    candidates = [
+        c for c in read_res.controls
+        if c.control_type.lower() in ("edit", "document")
+        and c.control_type.lower() != "titlebar"
+        and c.ctrl_id is not None
+    ]
+    candidates.sort(
+        key=lambda c: (
+            1 if ("richedit" in (c.class_name or "").lower() or "edit" in (c.class_name or "").lower()) else 0,
+            1 if c.control_type.lower() == "document" else 0,
+        ),
+        reverse=True,
     )
+    edit_ctrl = candidates[0] if candidates else None
     if edit_ctrl is None or edit_ctrl.ctrl_id is None:
         emit("Step 2 (find edit control): FAIL - no edit/document control found")
         return 1
     emit(f"Step 2 (observe Notepad): PASS - snapshot={read_res.snapshot_id} edit_id={edit_ctrl.ctrl_id}")
 
     def _status_label(res: Any) -> str:
+        if getattr(res, "reason", "") == "skipped_stopped":
+            return "SKIPPED"
         if not res.ok or getattr(res, "verified", "failed") == "failed":
             return "FAIL"
         if getattr(res, "verified", "verified") == "unverified":
@@ -371,22 +384,45 @@ def run_gui_demo(
 
     init_state = be.read_control_state(edit_ctrl.ctrl_id) if hasattr(be, "read_control_state") else {}
     if init_state.get("value_length", 0) > 0:
-        emit("Notepad already holds text; PASS may be judged on appended text")
+        emit("Notepad already holds text: close it without saving and run the demo again")
+        return 1
 
-    type_res = executor.execute(
-        GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
-    )
-    emit(f"Step 3 (type_text): {_status_label(type_res)} before={type_res.before} after={type_res.after} - {type_res.message}")
+    executor.begin_request()
+    try:
+        type_res = executor.execute(
+            GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
+        )
+        emit(
+            f"Step 3 (type_text): {_status_label(type_res)} fg={type_res.foreground_process} "
+            f"before={type_res.before} after={type_res.after} - {type_res.message}"
+        )
 
-    key_res = executor.execute(
-        GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="ctrl+a")
-    )
-    emit(f"Step 4 (press_key ctrl+a): {_status_label(key_res)} - {key_res.message}")
+        key_res = executor.execute(
+            GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="ctrl+a")
+        )
+        emit(f"Step 4 (press_key ctrl+a): {_status_label(key_res)} fg={key_res.foreground_process} - {key_res.message}")
 
-    append_res = executor.execute(
-        GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text=" 123")
-    )
-    emit(f"Step 5 (append ' 123'): {_status_label(append_res)} before={append_res.before} after={append_res.after} - {append_res.message}")
+        right_res = executor.execute(
+            GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="right")
+        )
+        emit(f"Step 4b (press_key right): {_status_label(right_res)} fg={right_res.foreground_process} - {right_res.message}")
+
+        append_res = executor.execute(
+            GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text=" 123")
+        )
+        emit(
+            f"Step 5 (append ' 123'): {_status_label(append_res)} fg={append_res.foreground_process} "
+            f"before={append_res.before} after={append_res.after} - {append_res.message}"
+        )
+
+        if hasattr(be, "read_control_lengths_diag"):
+            ld = be.read_control_lengths_diag(edit_ctrl.ctrl_id)
+            emit(
+                f"Read-back lengths diag: value_len={ld.get('value_len')} (ok={ld.get('value_ok')}) "
+                f"text_len={ld.get('text_len')} (ok={ld.get('text_ok')})"
+            )
+    finally:
+        executor.end_request()
 
     if hasattr(be, "get_foreground_info"):
         _fh, fp, _ft, fb = be.get_foreground_info()
@@ -394,8 +430,9 @@ def run_gui_demo(
 
     emit("Notepad text is unsaved and can be discarded.")
     all_ok = (
-        type_res.ok and key_res.ok and append_res.ok
-        and type_res.verified != "failed" and key_res.verified != "failed" and append_res.verified != "failed"
+        type_res.ok and key_res.ok and right_res.ok and append_res.ok
+        and type_res.verified != "failed" and key_res.verified != "failed"
+        and right_res.verified != "failed" and append_res.verified != "failed"
     )
     return 0 if all_ok else 1
 

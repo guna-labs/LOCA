@@ -2309,3 +2309,21 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16W: Append-only typing, latched Esc stop, no vacuous PASS, foreground in the audit log (2027-01-01)
+
+### Created
+- tests/test_prompt_16w.py :: Added 4 tests covering append-only SetValue/keys/replace-refusal, vacuous PASS prevention & read-back diagnostics, request-level Esc latch, foreground audit field, and strict demo picker
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 16W design note on append-only typing, Esc latch, read-back order, and foreground audit
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16W and added Prompt 16W Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16W rules for append-only typing, no vacuous PASS, latched Esc stop, and foreground audit
+- loca/__main__.py :: Updated run_gui_demo() with strict RichEdit/Edit picker (never TitleBar), non-empty Notepad refusal, begin_request/end_request latch, press_key right before Step 5, and read-back length diagnostics line
+- loca/agents/gui_actions.py :: Added replace=True refusal, begin_request/end_request Esc latch, foreground_process audit field, and vacuous before==after PASS prevention
+- loca/agents/gui_backend.py :: Restricted SetValue to confirmed-empty controls, added TextPattern-first read_control_text_with_diag() and read_control_lengths_diag(), and updated FakeGuiBackend
+- tests/test_prompt_16a.py :: Updated Esc stop message assertion to match "SKIPPED (stopped by user)"
+- tests/test_prompt_16v.py :: Updated demo test to start with empty Notepad (non-empty now refused)
+
+### Deleted
+- none

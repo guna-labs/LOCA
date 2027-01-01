@@ -1139,10 +1139,16 @@ class GuiBackend:
         if ctrl is None:
             raise GuiBackendError("control no longer available")
 
-        before_text = self.read_control_text(control_id) or ""
+        before_text, _before_diag = self.read_control_text_with_diag(control_id)
         tried_value = False
-        # 1. Auto mode: try ValuePattern.SetValue (when enabled, non-read-only, non-password), wait 200ms, verify read-back
-        if not force_mouse and getattr(ctrl, "enabled", True) and not getattr(ctrl, "is_password", False) and node is not None:
+        # 1. Auto mode: SetValue allowed ONLY when control is confirmed EMPTY (len == 0), enabled, non-read-only, non-password
+        if (
+            not force_mouse
+            and before_text == ""
+            and getattr(ctrl, "enabled", True)
+            and not getattr(ctrl, "is_password", False)
+            and node is not None
+        ):
             pats = supported_patterns(node, self._uia)
             if "ValuePattern" in pats:
                 try:
@@ -1151,7 +1157,7 @@ class GuiBackend:
                         tried_value = True
                         vp.SetValue(txt)
                         _time.sleep(0.2)
-                        rb = self.read_control_text(control_id)
+                        rb, _rb_d = self.read_control_text_with_diag(control_id)
                         if rb is not None and rb == txt:
                             return True, False, f"Typed {len(txt)} chars via path='value' (read_back_len={len(rb)})."
                 except Exception:
@@ -1180,14 +1186,15 @@ class GuiBackend:
         try:
             _send_unicode_text_win32(txt)
             _time.sleep(0.2)
-            rb = self.read_control_text(control_id)
+            rb, rb_diag = self.read_control_text_with_diag(control_id)
             rb_len = len(rb) if rb is not None else -1
-            if rb is not None and (rb == txt or (before_text and rb.endswith(txt))):
+            expected = (before_text or "") + txt
+            if rb is not None and rb != before_text and rb == expected:
                 return True, True, f"Typed {len(txt)} chars via path='keys' (read_back_len={rb_len})."
             if rb is None:
-                return True, True, f"Typed {len(txt)} chars via path='keys' (read_back unavailable)."
+                return True, True, f"Typed {len(txt)} chars via path='keys' (read_back unavailable: {rb_diag})."
             prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
-            return False, True, f"{prefix}: expected '{txt}' (len {len(txt)}), read_back_len={rb_len}."
+            return False, True, f"{prefix}: expected len {len(expected)}, read_back_len={rb_len}."
         except Exception as e:
             raise GuiBackendError(f"Literal unicode typing failed: {type(e).__name__}") from None
 
@@ -1357,23 +1364,57 @@ class GuiBackend:
         )
         return False, None, diag
 
-    def read_control_text(self, control_id: int | None) -> str | None:
+    def read_control_text_with_diag(self, control_id: int | None) -> tuple[str | None, str]:
+        """Re-resolves live control and reads TextPattern first, then ValuePattern; returns (text_or_none, error_diag)."""
         _ctrl, node = self._get_uia_node_for_control(control_id)
         if node is None:
-            return None
-        try:
-            vp = node.GetPattern(self._uia.PatternId.ValuePattern)
-            if vp is not None:
-                return str(vp.Value or "")
-        except Exception:
-            pass
-        try:
-            tp = node.GetPattern(self._uia.PatternId.TextPattern)
-            if tp is not None:
-                return str(tp.DocumentRange.GetText(-1) or "")
-        except Exception:
-            pass
-        return None
+            return None, "control could not be re-resolved"
+        errors: list[str] = []
+        pats = supported_patterns(node, self._uia)
+        if "TextPattern" in pats:
+            try:
+                tp = node.GetPattern(self._uia.PatternId.TextPattern)
+                return str(tp.DocumentRange.GetText(-1) or ""), ""
+            except Exception as exc:
+                errors.append(f"TextPattern={type(exc).__name__}: {exc}")
+        else:
+            errors.append("TextPattern=not_supported")
+        if "ValuePattern" in pats:
+            try:
+                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+                return str(vp.Value or ""), ""
+            except Exception as exc:
+                errors.append(f"ValuePattern={type(exc).__name__}: {exc}")
+        else:
+            errors.append("ValuePattern=not_supported")
+        return None, "; ".join(errors)
+
+    def read_control_lengths_diag(self, control_id: int | None) -> dict[str, Any]:
+        """Reads TextPattern and ValuePattern lengths separately (numbers only, never text)."""
+        _ctrl, node = self._get_uia_node_for_control(control_id)
+        out: dict[str, Any] = {"text_ok": False, "text_len": None, "value_ok": False, "value_len": None}
+        if node is None:
+            return out
+        pats = supported_patterns(node, self._uia)
+        if "TextPattern" in pats:
+            try:
+                tp = node.GetPattern(self._uia.PatternId.TextPattern)
+                out["text_len"] = len(str(tp.DocumentRange.GetText(-1) or ""))
+                out["text_ok"] = True
+            except Exception:
+                pass
+        if "ValuePattern" in pats:
+            try:
+                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+                out["value_len"] = len(str(vp.Value or ""))
+                out["value_ok"] = True
+            except Exception:
+                pass
+        return out
+
+    def read_control_text(self, control_id: int | None) -> str | None:
+        txt, _diag = self.read_control_text_with_diag(control_id)
+        return txt
 
     def dump_app_controls(self, app_query: str) -> tuple[bool, list[str]]:
         """Read-only diagnostics for up to 25 controls (max 40 lines); NEVER prints text values."""
@@ -1625,10 +1666,22 @@ class FakeGuiBackend:
             f"foreground={fg_proc} fg_title={fg_title} fg_blocked={fg_blocked}."
         )
 
-    def read_control_text(self, control_id: int | None) -> str | None:
+    def read_control_text_with_diag(self, control_id: int | None) -> tuple[str | None, str]:
+        if getattr(self, "unreadable_text", False):
+            return None, "TextPattern=COMError: unavailable; ValuePattern=COMError: unavailable"
         if control_id is None or control_id not in self.values:
-            return None
-        return self.values[control_id]
+            return None, "control not found"
+        return self.values[control_id], ""
+
+    def read_control_lengths_diag(self, control_id: int | None) -> dict[str, Any]:
+        if getattr(self, "unreadable_text", False) or control_id is None or control_id not in self.values:
+            return {"text_ok": False, "text_len": None, "value_ok": False, "value_len": None}
+        ln = len(self.values[control_id])
+        return {"text_ok": self.has_text_pattern, "text_len": ln if self.has_text_pattern else None, "value_ok": self.has_value, "value_len": ln if self.has_value else None}
+
+    def read_control_text(self, control_id: int | None) -> str | None:
+        txt, _ = self.read_control_text_with_diag(control_id)
+        return txt
 
     def verify_ctrl_a_selected(self, control_id: int | None) -> tuple[str, str]:
         if not self.has_text_pattern:
@@ -1795,16 +1848,16 @@ class FakeGuiBackend:
         ctrl = self.controls.get(control_id)  # type: ignore[arg-type]
         if ctrl is None:
             raise GuiBackendError("control no longer available")
-        before_text = self.values.get(control_id, "")  # type: ignore[arg-type]
+        before_text, _ = self.read_control_text_with_diag(control_id)
         tried_value = False
-        # 1. Auto mode: try SetValue when enabled, not read-only, non-password, and verify read-back
-        if not force_mouse and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
+        # 1. Auto mode: SetValue allowed ONLY when control is confirmed EMPTY (before_text == "")
+        if not force_mouse and before_text == "" and ctrl.enabled and not ctrl.is_password and self.has_value and not self.is_read_only:
             tried_value = True
             self.set_value_control(control_id, txt)
-            rb = self.values.get(control_id, "")  # type: ignore[arg-type]
+            rb, _ = self.read_control_text_with_diag(control_id)
             if rb == txt:
                 return True, False, f"Typed {len(txt)} chars via path='value' (read_back_len={len(rb)})."
-        # 2. Fallback to foreground guard + keyboard focus + literal unicode keys
+        # 2. Fallback to foreground guard + keyboard focus + literal unicode keys (append at caret)
         fg_ok, fg_reason = self.ensure_foreground(self.active_window)
         if not fg_ok:
             return False, False, fg_reason
@@ -1819,14 +1872,17 @@ class FakeGuiBackend:
         units = encode_utf16_units(txt)
         self.real_inputs_sent.append({"kind": "unicode_text", "id": control_id, "units": units, "literal": txt})
         if self.type_text_updates_value:
-            self.values[control_id] = before_text + txt  # type: ignore[index]
-        rb = self.values.get(control_id, "")  # type: ignore[arg-type]
+            self.values[control_id] = (before_text or "") + txt  # type: ignore[index]
+        rb, rb_diag = self.read_control_text_with_diag(control_id)
         self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(txt), "literal": txt})
         self._run_hook("type_text", control_id)
-        if rb == txt or (before_text and rb.endswith(txt)):
+        if rb is None:
+            return True, True, f"Typed {len(txt)} chars via path='keys' (read_back unavailable: {rb_diag})."
+        expected = (before_text or "") + txt
+        if rb != before_text and rb == expected:
             return True, True, f"Typed {len(txt)} chars via path='keys' (read_back_len={len(rb)})."
         prefix = "Both value and keys paths failed" if tried_value else "Keys path failed"
-        return False, True, f"{prefix}: expected len {len(txt)}, read_back_len={len(rb)}."
+        return False, True, f"{prefix}: expected len {len(expected)}, read_back_len={len(rb)}."
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
         k_low = str(key or "").strip().lower()

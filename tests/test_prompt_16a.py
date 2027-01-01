@@ -155,7 +155,7 @@ def test_executor_disabled_missing_consent_stale_and_esc(tmp_path: Path):
     ex_esc, be_esc, _, _, _ = _make_exec_env(tmp_path / "esc")
     be_esc.esc_pressed = True
     r_esc = ex_esc.execute(GuiAction("toggle", snapshot_id=1, control_id=1))
-    assert r_esc.ok is False and "esc" in r_esc.message.lower()
+    assert r_esc.ok is False and "stopped" in r_esc.message.lower()
     assert be_esc.actions_log == []
 
 

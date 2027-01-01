@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 64
 - Declared count: 60
-- Current snapshot ID: 16V
-- Current phase: Prompt 16V (value-set fallback, shared pattern detection, honest read-back)
+- Current snapshot ID: 16W
+- Current phase: Prompt 16W (append-only typing, latched Esc stop, honest read-back, foreground audit)
 
 ## Prompt Roadmap
 
@@ -58,6 +58,7 @@
 | 16T | Foreground guard, literal typing, honest GUI verification | Done | 2027-01-01 | Added `ensure_foreground()`, `verify_point_in_target_window()`, `wait_control_ready()`, `escape_sendkeys_literal()`, `TextPattern` `ctrl+a` verification, and `PASS`/`FAIL`/`UNVERIFIED` demo output (`64` tools / `60` declared unchanged) |
 | 16U | Real key events, literal text input, control diagnostics | Done | 2027-01-01 | Replaced `SendKeys` shorthand with `PressKey`/`ReleaseKey` VK events + `SendInput` `KEYEVENTF_UNICODE` literal typing, scoped rectangles to mouse actions, added live UIA re-resolution and `--gui-dump-control` (`64` tools / `60` declared unchanged) |
 | 16V | Value-set fallback, shared pattern detection, read-back | Done | 2027-01-01 | Added `SetValue` 200ms read-back fallback to `SetFocus`+`HasKeyboardFocus`+`SendInput` unicode, single shared `supported_patterns()`, `*`-title-safe live re-resolution, and Step 5 suffix append in `--gui-demo` (`64` tools / `60` declared unchanged) |
+| 16W | Append-only typing, latched Esc stop, honest read-back | Done | 2027-01-01 | Restricted `SetValue` to empty controls, refused `replace=True`, added request-level Esc latch (`begin_request`/`end_request`), prevented vacuous `PASS`, added `foreground_process` audit field, `read_control_text_with_diag()`, strict `RichEdit`/`Edit` picker, and non-empty demo refusal (`64` tools / `60` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

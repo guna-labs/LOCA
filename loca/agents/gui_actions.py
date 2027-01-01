@@ -46,6 +46,7 @@ class GuiAction:
     key: str = ""
     scroll_amount: int = 3
     wait_seconds: float = 0.0
+    replace: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class GuiActionResult:
     used_real_input: bool = False
     message: str = ""
     verified: str = "verified"  # "verified" | "failed" | "unverified"
+    foreground_process: str = ""
 
 
 class GuiActionExecutor:
@@ -86,6 +88,16 @@ class GuiActionExecutor:
         self.output_fn = output_fn or print
         self.blocked_apps = blocked_apps
         self._real_input_banner_shown = False
+        self._request_stopped = False
+
+    def begin_request(self) -> None:
+        """Starts a new GUI action request, clearing the Esc/stop latch and real-input banner."""
+        self._request_stopped = False
+        self._real_input_banner_shown = False
+
+    def end_request(self) -> None:
+        """Ends the current GUI action request."""
+        self._real_input_banner_shown = False
 
     def reset_request_banner(self) -> None:
         self._real_input_banner_shown = False
@@ -95,6 +107,15 @@ class GuiActionExecutor:
             self.output_fn(line)
         except Exception:
             pass
+
+    def _get_fg_proc(self) -> str:
+        if hasattr(self.backend, "get_foreground_info"):
+            try:
+                _h, proc, _t, _b = self.backend.get_foreground_info()
+                return str(proc or "")
+            except Exception:
+                return ""
+        return ""
 
     def _write_audit(
         self,
@@ -106,6 +127,7 @@ class GuiActionExecutor:
         ok: bool,
         before: dict[str, Any],
         after: dict[str, Any],
+        foreground_process: str = "",
     ) -> None:
         """Appends one JSONL audit line without EVER logging typed text (only length)."""
         try:
@@ -123,6 +145,7 @@ class GuiActionExecutor:
                 "before": before,
                 "after": after,
                 "text_length": len(action.text) if action.kind in ("type_text", "set_value") else 0,
+                "foreground_process": foreground_process,
             }
             self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.audit_log_path, "a", encoding="utf-8") as f:
@@ -132,11 +155,15 @@ class GuiActionExecutor:
             pass
 
     def _check_stop(self) -> str | None:
+        if self._request_stopped:
+            return "SKIPPED (stopped by user)"
         if self.stop_flag.is_set():
-            return "Stopped by user (stop flag set)."
+            self._request_stopped = True
+            return "SKIPPED (stopped by user)"
         try:
             if self.backend.is_esc_pressed():
-                return "Stopped by user (Esc key pressed)."
+                self._request_stopped = True
+                return "SKIPPED (stopped by user)"
         except Exception:
             pass
         return None
@@ -161,6 +188,9 @@ class GuiActionExecutor:
         """Runs a single GUI action strictly through enabled/consent -> stale -> stop -> gate -> execute -> verify -> audit."""
         if action.kind not in ACTION_KINDS:
             return GuiActionResult(ok=False, decision=REFUSE, reason=f"Unknown action kind '{action.kind}'.", message=f"Refused unknown action '{action.kind}'.")
+
+        if action.replace:
+            return GuiActionResult(ok=False, decision=REFUSE, reason="replace_not_supported", verified="failed", message="replace is not supported")
 
         # 1. Enabled + consent check
         if not self.gui_actions_enabled:
@@ -240,9 +270,16 @@ class GuiActionExecutor:
             self._write_audit(action=action, control=control, decision=gate.decision, reason="stopped", ok=False, before={}, after={})
             return res
 
-        # 5. Read before-state & windows
+        # 5. Read before-state & windows (capture exact text for append-only verification)
         before = self._read_state_safe(action.control_id)
+        before_text: str | None = None
+        if action.kind in ("type_text", "set_value") and action.control_id is not None:
+            if hasattr(self.backend, "read_control_text_with_diag"):
+                before_text, _ = self.backend.read_control_text_with_diag(action.control_id)
+            elif hasattr(self.backend, "read_control_text"):
+                before_text = self.backend.read_control_text(action.control_id)
         wins_before = self._snapshot_allowed_titles()
+        fg_proc = self._get_fg_proc()
 
         # Determine real input banner (type_text in auto mode uses ValuePattern or focus+unicode text, no mouse click)
         force_mouse = self.gui_input_mode == "mouse" or action.kind in ("double_click", "right_click", "hover", "scroll")
@@ -270,24 +307,35 @@ class GuiActionExecutor:
         appeared = tuple(sorted(wins_after - wins_before))
         disappeared = tuple(sorted(wins_before - wins_after))
 
+        # Latch stop if Esc or StopFlag became set during the action
+        if not self._request_stopped:
+            self._check_stop()
+
         verified_status = "verified" if ok else "failed"
         verify_note = ""
         if ok and action.kind in ("type_text", "set_value") and action.control_id is not None:
-            actual_text = self.backend.read_control_text(action.control_id) if hasattr(self.backend, "read_control_text") else None
+            rb_diag = ""
+            if hasattr(self.backend, "read_control_text_with_diag"):
+                actual_text, rb_diag = self.backend.read_control_text_with_diag(action.control_id)
+            elif hasattr(self.backend, "read_control_text"):
+                actual_text = self.backend.read_control_text(action.control_id)
+            else:
+                actual_text = None
             if actual_text is not None:
-                if actual_text == action.text or actual_text.endswith(action.text):
+                expected = (before_text or "") + action.text
+                if before_text is not None and actual_text == before_text:
+                    ok = False
+                    verified_status = "failed"
+                    verify_note = " (verification failed: vacuous before == after)"
+                elif actual_text == expected:
                     verified_status = "verified"
                 else:
                     ok = False
                     verified_status = "failed"
-                    verify_note = f" (verification failed: expected length {len(action.text)}, got {len(actual_text)})"
-            elif after.get("value_length", 0) == before.get("value_length", 0) and len(action.text) > 0:
-                ok = False
-                verified_status = "failed"
-                verify_note = " (verification failed: control value length did not change)"
+                    verify_note = f" (verification failed: expected length {len(expected)}, got {len(actual_text)})"
             else:
                 verified_status = "unverified"
-                verify_note = " (no read-back pattern available)"
+                verify_note = f" (no read-back pattern available{': ' + rb_diag if rb_diag else ''})"
         elif ok and action.kind == "press_key" and str(action.key or "").strip().lower() == "ctrl+a":
             if hasattr(self.backend, "verify_ctrl_a_selected"):
                 v_status, v_reason = self.backend.verify_ctrl_a_selected(action.control_id)
@@ -301,7 +349,7 @@ class GuiActionExecutor:
                 verified_status = "unverified"
                 verify_note = " (TextPattern unavailable.)"
 
-        # 8. Audit log (never logs typed text)
+        # 8. Audit log (never logs typed text; includes foreground process)
         self._write_audit(
             action=action,
             control=control,
@@ -310,6 +358,7 @@ class GuiActionExecutor:
             ok=ok,
             before=before,
             after=after,
+            foreground_process=fg_proc,
         )
         return GuiActionResult(
             ok=ok,
@@ -322,6 +371,7 @@ class GuiActionExecutor:
             used_real_input=used_real_input,
             message=(msg or ("Action completed." if ok else "Action failed.")) + verify_note,
             verified=verified_status,
+            foreground_process=fg_proc,
         )
 
     def _read_state_safe(self, control_id: int | None) -> dict[str, Any]:

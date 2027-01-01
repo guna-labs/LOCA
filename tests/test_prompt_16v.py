@@ -153,17 +153,16 @@ def test_supported_patterns_single_function_and_demo_step5_append(tmp_path: Path
     v_stat, _v_msg = real_be.verify_ctrl_a_selected(1)
     assert v_stat == "verified"
 
-    # Demo Step 3 + Step 4 (ctrl+a verified) + Step 5 (append ' 123' suffix verified)
+    # Demo Step 3 + Step 4 (ctrl+a verified) + Step 4b (right) + Step 5 (append ' 123')
     be = FakeGuiBackend(
         windows=[NOTEPAD_WIN],
-        controls=[ControlInfo("Document", "Text editor", True, ctrl_id=1)],
+        controls=[ControlInfo("Document", "Text editor", True, ctrl_id=1, class_name="RichEditD2DPT")],
         active_window=NOTEPAD_WIN,
         has_value=True,
         value_set_is_noop=True,
         has_text_pattern=True,
         select_on_ctrl_a=True,
     )
-    be.values[1] = "pre"  # Existing text -> warning + suffix append verification
     cfg = Settings(
         app_name="LOCA",
         log_level="INFO",
@@ -187,8 +186,7 @@ def test_supported_patterns_single_function_and_demo_step5_append(tmp_path: Path
         audit_log_path=tmp_path / "gui_log.jsonl",
     )
     assert rc == 0
-    assert any("already holds text" in ln for ln in outs)
     assert any("Step 3 (type_text): PASS" in ln for ln in outs)
     assert any("Step 4 (press_key ctrl+a): PASS" in ln for ln in outs)
     assert any("Step 5 (append ' 123'): PASS" in ln for ln in outs)
-    assert be.values[1].endswith("LOCA gui demo 123")
+    assert be.values[1] == "LOCA gui demo 123"
