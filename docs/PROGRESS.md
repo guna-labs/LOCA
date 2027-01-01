@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 64
 - Declared count: 60
-- Current snapshot ID: 16R
-- Current phase: Prompt 16R (GUI consent prompt for CLI commands)
+- Current snapshot ID: 16S
+- Current phase: Prompt 16S (fix GUI demo and menu dump against real classes)
 
 ## Prompt Roadmap
 
@@ -54,6 +54,7 @@
 | 15C | Routing repair, learned-action hygiene, screen hint, GitHub | Done | 2027-01-01 | Boosted `open_settings_page` in `shortlist.py` for `settings` queries, tightened `run_action`/`open_settings_page` declarations, converted exact `Start-Process ms-settings:<slug>` scripts to SAFE `open_settings_page` without learning prompt, appended wrong-page Settings hint in `screen_agent.py` (0 extra calls), updated `.gitignore` |
 | 16A | GUI action primitives, gate, audit log, consent, routing text | Done | 2027-01-01 | Added `gui_gate.py`, `gui_actions.py`, UIA patterns/mouse/Esc/`FakeGuiBackend` in `gui_backend.py`, versioned `gui_actions` consent + `revoke gui consent`, `gui_actions_enabled`/`gui_input_mode` config, `--gui-demo`/`--gui-dump-menu`, and `use_screen`/`run_action` routing text (`64` tools / `60` declared unchanged) |
 | 16R | GUI consent prompt for CLI commands | Done | 2027-01-01 | Added `ensure_gui_consent_cli()` in `loca/__main__.py` with 30s daemon-thread timeout (no `msvcrt`) so `--gui-demo` and `--gui-dump-menu` grant consent interactively and continue (`64` tools / `60` declared unchanged) |
+| 16S | Fix GUI demo and menu dump against real classes | Done | 2027-01-01 | Extracted `run_gui_demo()` / `run_gui_dump_menu()` in `loca/__main__.py`, replaced broken `app_agent.open_app()` with `AppAgent.tools()` `open_app` handler + 5s window poll, added real-class contract tests (`64` tools / `60` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

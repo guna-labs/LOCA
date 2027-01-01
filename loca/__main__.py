@@ -10,6 +10,7 @@ import argparse
 import json
 import logging
 import sys
+from pathlib import Path
 from typing import Any, Callable
 
 # Version gate: must be at least Python 3.11
@@ -286,6 +287,184 @@ def ensure_gui_consent_cli(
     return True, 0
 
 
+def run_gui_demo(
+    config: Settings,
+    *,
+    app_agent: AppAgent | None = None,
+    backend: Any | None = None,
+    consent_store: Any | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    mono_fn: Callable[[], float] | None = None,
+    audit_log_path: Path | None = None,
+) -> int:
+    """Runs --gui-demo using real AppAgent.tools() open_app handler, GuiActionExecutor, and gui_gate."""
+    import time as _time
+    from loca.agents.gui_actions import GuiAction, GuiActionExecutor
+    from loca.agents.gui_backend import GuiBackend
+    from loca.utils.consent import ConsentStore
+
+    emit = output_fn or print
+    pauser = sleep_fn or _time.sleep
+    clock = mono_fn or _time.monotonic
+    store = consent_store if consent_store is not None else ConsentStore()
+
+    ok_consent, consent_rc = ensure_gui_consent_cli(
+        store,
+        gui_actions_enabled=config.brain.gui_actions_enabled,
+        input_fn=input_fn,
+        output_fn=emit,
+    )
+    if not ok_consent:
+        return consent_rc
+
+    stop_flag = StopFlag()
+    be = backend if backend is not None else GuiBackend(
+        title_apps=config.brain.screen_title_apps,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    executor = GuiActionExecutor(
+        backend=be,
+        gui_actions_enabled=config.brain.gui_actions_enabled,
+        gui_input_mode=config.brain.gui_input_mode,
+        consent_store=store,
+        stop_flag=stop_flag,
+        audit_log_path=audit_log_path,
+        output_fn=emit,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    agent = app_agent if app_agent is not None else AppAgent(settings=config, stop_flag=stop_flag)
+    open_tool = next(t for t in agent.tools() if t.name == "open_app")
+    open_res = open_tool.handler(app="notepad")
+    emit(f"Step 1 (open Notepad): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
+    if not open_res.ok:
+        return 1
+
+    deadline = clock() + 5.0
+    read_res = None
+    while True:
+        read_res = be.read_window("Notepad", goal="text editor")
+        if read_res.ok:
+            break
+        if clock() >= deadline:
+            emit("FAIL: Notepad window not found")
+            return 1
+        pauser(0.25)
+
+    edit_ctrl = next(
+        (c for c in read_res.controls if c.control_type.lower() in ("edit", "document")),
+        None,
+    )
+    if edit_ctrl is None or edit_ctrl.ctrl_id is None:
+        emit("Step 2 (find edit control): FAIL - no edit/document control found")
+        return 1
+    emit(f"Step 2 (observe Notepad): PASS - snapshot={read_res.snapshot_id} edit_id={edit_ctrl.ctrl_id}")
+
+    type_res = executor.execute(
+        GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
+    )
+    emit(f"Step 3 (type_text): {'PASS' if type_res.ok else 'FAIL'} before={type_res.before} after={type_res.after} - {type_res.message}")
+
+    key_res = executor.execute(
+        GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, key="ctrl+a")
+    )
+    emit(f"Step 4 (press_key ctrl+a): {'PASS' if key_res.ok else 'FAIL'} - {key_res.message}")
+    return 0 if (type_res.ok and key_res.ok) else 1
+
+
+def run_gui_dump_menu(
+    folder_arg: str,
+    config: Settings,
+    *,
+    backend: Any | None = None,
+    consent_store: Any | None = None,
+    open_folder_fn: Callable[[str], Any] | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    audit_log_path: Path | None = None,
+) -> int:
+    """Runs --gui-dump-menu using open_default, GuiActionExecutor, and gui_gate without clicking any menu item."""
+    import time as _time
+    from loca.agents.gui_actions import GuiAction, GuiActionExecutor
+    from loca.agents.gui_backend import GuiBackend
+    from loca.agents.gui_gate import classify, normalize_control_name
+    from loca.agents.launcher import open_default
+    from loca.utils.consent import ConsentStore
+
+    emit = output_fn or print
+    pauser = sleep_fn or _time.sleep
+    store = consent_store if consent_store is not None else ConsentStore()
+
+    ok_consent, consent_rc = ensure_gui_consent_cli(
+        store,
+        gui_actions_enabled=config.brain.gui_actions_enabled,
+        input_fn=input_fn,
+        output_fn=emit,
+    )
+    if not ok_consent:
+        return consent_rc
+
+    target_folder = Path(str(folder_arg)).expanduser()
+    if not target_folder.is_absolute() or not target_folder.is_dir():
+        emit(f"Refused: '{folder_arg}' is not an existing absolute folder path.")
+        return 1
+
+    stop_flag = StopFlag()
+    be = backend if backend is not None else GuiBackend(
+        title_apps=config.brain.screen_title_apps,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    executor = GuiActionExecutor(
+        backend=be,
+        gui_actions_enabled=config.brain.gui_actions_enabled,
+        gui_input_mode=config.brain.gui_input_mode,
+        consent_store=store,
+        stop_flag=stop_flag,
+        audit_log_path=audit_log_path,
+        output_fn=emit,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+
+    parent_dir = target_folder.parent
+    opener = open_folder_fn or open_default
+    opener(str(parent_dir))
+    pauser(1.5)
+    read_res = be.read_window(parent_dir.name, goal=target_folder.name)
+    if not read_res.ok:
+        emit(f"Could not read Explorer window: {read_res.error}")
+        return 1
+    item_ctrl = next(
+        (c for c in read_res.controls if c.name.lower() == target_folder.name.lower() and c.ctrl_id is not None),
+        None,
+    )
+    if item_ctrl is None:
+        emit(f"Folder item '{target_folder.name}' not found in Explorer controls.")
+        return 1
+    rc_res = executor.execute(
+        GuiAction(kind="right_click", snapshot_id=read_res.snapshot_id, control_id=item_ctrl.ctrl_id)
+    )
+    if not rc_res.ok:
+        emit(f"Right-click failed: {rc_res.message}")
+        return 1
+    pauser(0.5)
+    menu_read = be.read_window(parent_dir.name, goal="menu")
+    emit(f"Context menu items for '{target_folder.name}':")
+    win_info = be.get_snapshot_window(menu_read.snapshot_id)
+    for c in menu_read.controls:
+        if c.control_type.lower() == "menuitem":
+            gd = classify(
+                GuiAction(kind="click", snapshot_id=menu_read.snapshot_id, control_id=c.ctrl_id),
+                c,
+                win_info,
+                blocked_apps=config.brain.screen_blocked_apps,
+            )
+            emit(f"  - {normalize_control_name(c.name)!r} [{c.control_type}] -> {gd.decision} ({gd.reason})")
+    executor.execute(GuiAction(kind="press_key", snapshot_id=menu_read.snapshot_id, key="esc"))
+    return 0
+
+
 def main(lock_path: Any | None = None) -> int:
     parser = argparse.ArgumentParser(description="LOCA - Local Operating & Computer Assistant")
     parser.add_argument(
@@ -480,97 +659,9 @@ def main(lock_path: Any | None = None) -> int:
             return 0
 
         if args.gui_demo or args.gui_dump_menu is not None:
-            import time as _time
-            from loca.agents.gui_actions import GuiAction, GuiActionExecutor, GUI_DISABLED_MESSAGE
-            from loca.agents.gui_backend import GuiBackend
-            from loca.agents.gui_gate import classify, normalize_control_name
-            from loca.utils.consent import ConsentStore, GUI_CONSENT_TEXT
-
-            consent_store = ConsentStore()
-            ok_consent, consent_rc = ensure_gui_consent_cli(
-                consent_store,
-                gui_actions_enabled=config.brain.gui_actions_enabled,
-            )
-            if not ok_consent:
-                return consent_rc
-
-            backend = GuiBackend(
-                title_apps=config.brain.screen_title_apps,
-                blocked_apps=config.brain.screen_blocked_apps,
-            )
-            executor = GuiActionExecutor(
-                backend=backend,
-                gui_actions_enabled=config.brain.gui_actions_enabled,
-                gui_input_mode=config.brain.gui_input_mode,
-                consent_store=consent_store,
-                stop_flag=StopFlag(),
-                blocked_apps=config.brain.screen_blocked_apps,
-            )
-
             if args.gui_demo:
-                app_agent = AppAgent(settings=config, stop_flag=executor.stop_flag)
-                open_res = app_agent.open_app("notepad")
-                print(f"Step 1 (open Notepad): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
-                if not open_res.ok:
-                    return 1
-                _time.sleep(1.5)
-                read_res = backend.read_window("Notepad", goal="text editor")
-                if not read_res.ok:
-                    print(f"Step 2 (observe Notepad): FAIL - {read_res.error}")
-                    return 1
-                edit_ctrl = next(
-                    (c for c in read_res.controls if c.control_type.lower() in ("edit", "document")),
-                    None,
-                )
-                if edit_ctrl is None or edit_ctrl.ctrl_id is None:
-                    print("Step 2 (find edit control): FAIL - no edit/document control found")
-                    return 1
-                print(f"Step 2 (observe Notepad): PASS - snapshot={read_res.snapshot_id} edit_id={edit_ctrl.ctrl_id}")
-                type_res = executor.execute(
-                    GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
-                )
-                print(f"Step 3 (type_text): {'PASS' if type_res.ok else 'FAIL'} before={type_res.before} after={type_res.after} - {type_res.message}")
-                key_res = executor.execute(
-                    GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, key="ctrl+a")
-                )
-                print(f"Step 4 (press_key ctrl+a): {'PASS' if key_res.ok else 'FAIL'} - {key_res.message}")
-                return 0 if (type_res.ok and key_res.ok) else 1
-
-            target_folder = Path(str(args.gui_dump_menu)).expanduser()
-            if not target_folder.is_absolute() or not target_folder.is_dir():
-                print(f"Refused: '{args.gui_dump_menu}' is not an existing absolute folder path.")
-                return 1
-            parent_dir = target_folder.parent
-            from loca.agents.launcher import open_default
-            open_default(str(parent_dir))
-            _time.sleep(1.5)
-            read_res = backend.read_window(parent_dir.name, goal=target_folder.name)
-            if not read_res.ok:
-                print(f"Could not read Explorer window: {read_res.error}")
-                return 1
-            item_ctrl = next(
-                (c for c in read_res.controls if c.name.lower() == target_folder.name.lower() and c.ctrl_id is not None),
-                None,
-            )
-            if item_ctrl is None:
-                print(f"Folder item '{target_folder.name}' not found in Explorer controls.")
-                return 1
-            rc_res = executor.execute(
-                GuiAction(kind="right_click", snapshot_id=read_res.snapshot_id, control_id=item_ctrl.ctrl_id)
-            )
-            if not rc_res.ok:
-                print(f"Right-click failed: {rc_res.message}")
-                return 1
-            _time.sleep(0.5)
-            menu_read = backend.read_window(parent_dir.name, goal="menu")
-            print(f"Context menu items for '{target_folder.name}':")
-            win_info = backend.get_snapshot_window(menu_read.snapshot_id)
-            for c in menu_read.controls:
-                if c.control_type.lower() == "menuitem":
-                    gd = classify(GuiAction(kind="click", snapshot_id=menu_read.snapshot_id, control_id=c.ctrl_id), c, win_info, blocked_apps=config.brain.screen_blocked_apps)
-                    print(f"  - {normalize_control_name(c.name)!r} [{c.control_type}] -> {gd.decision} ({gd.reason})")
-            executor.execute(GuiAction(kind="press_key", snapshot_id=menu_read.snapshot_id, key="esc"))
-            return 0
+                return run_gui_demo(config)
+            return run_gui_dump_menu(args.gui_dump_menu, config)
 
         instance_lock = SingleInstanceLock(lock_path=lock_path)
         if not instance_lock.acquire():

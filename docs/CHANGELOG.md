@@ -2247,3 +2247,16 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16S: Fix GUI demo and menu dump against real classes (2027-01-01)
+
+### Created
+- tests/test_prompt_16s.py :: Added real-class signature contract test plus end-to-end --gui-demo and --gui-dump-menu tests and failure paths
+
+### Modified
+- docs/DESIGN.md :: Added one-line lesson that CLI paths must be contract-tested against real classes
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16S and added Prompt 16S Done row (64 tools / 60 declared unchanged)
+- loca/__main__.py :: Extracted run_gui_demo() and run_gui_dump_menu(), replaced missing app_agent.open_app() with AppAgent.tools() open_app handler plus 5s Notepad window polling
+
+### Deleted
+- none
