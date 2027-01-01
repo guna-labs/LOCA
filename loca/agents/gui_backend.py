@@ -161,6 +161,20 @@ _BROWSER_MAIL_CHAT_TITLE_HINTS = (
 )
 
 
+_SENDKEYS_SPECIAL_CHARS = frozenset({"{", "}", "^", "%", "+", "~", "(", ")"})
+
+
+def escape_sendkeys_literal(text: str) -> str:
+    """Escapes every special uiautomation.SendKeys character so text is sent strictly literally."""
+    out: list[str] = []
+    for ch in str(text):
+        if ch in _SENDKEYS_SPECIAL_CHARS:
+            out.append("{" + ch + "}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 class GuiBackendError(RuntimeError):
     """Raised when a UI Automation or input primitive fails (never exposes raw COM errors)."""
 
@@ -863,7 +877,15 @@ class GuiBackend:
             raise GuiBackendError(f"Control id={control_id} not found.")
         if not force_mouse and self._run_pattern_or_raise(control_id, "InvokePattern", lambda p: p.Invoke()):
             return True, False, f"Invoked '{ctrl.name}' via InvokePattern."
-        cx, cy = self._control_center(ctrl, node)
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        cx, cy = center
+        if not self.verify_point_in_target_window(cx, cy):
+            return False, False, "Element at click point belongs to a different window."
         try:
             self._uia.Click(cx, cy)
             return True, True, f"Clicked '{ctrl.name}' at ({cx}, {cy})."
@@ -874,7 +896,15 @@ class GuiBackend:
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             raise GuiBackendError(f"Control id={control_id} not found.")
-        cx, cy = self._control_center(ctrl, node)
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        cx, cy = center
+        if not self.verify_point_in_target_window(cx, cy):
+            return False, False, "Element at click point belongs to a different window."
         try:
             if node is not None and hasattr(node, "DoubleClick"):
                 node.DoubleClick()
@@ -889,7 +919,15 @@ class GuiBackend:
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             raise GuiBackendError(f"Control id={control_id} not found.")
-        cx, cy = self._control_center(ctrl, node)
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        cx, cy = center
+        if not self.verify_point_in_target_window(cx, cy):
+            return False, False, "Element at click point belongs to a different window."
         try:
             self._uia.RightClick(cx, cy)
             return True, True, f"Right-clicked '{ctrl.name}' at ({cx}, {cy})."
@@ -900,7 +938,13 @@ class GuiBackend:
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             raise GuiBackendError(f"Control id={control_id} not found.")
-        cx, cy = self._control_center(ctrl, node)
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        cx, cy = center
         try:
             self._uia.MoveTo(cx, cy)
             return True, True, f"Hovered over '{ctrl.name}' at ({cx}, {cy})."
@@ -913,7 +957,15 @@ class GuiBackend:
             raise GuiBackendError(f"Control id={control_id} not found.")
         if not force_mouse and self._run_pattern_or_raise(control_id, "TogglePattern", lambda p: p.Toggle()):
             return True, False, f"Toggled '{ctrl.name}' via TogglePattern."
-        cx, cy = self._control_center(ctrl, node)
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        cx, cy = center
+        if not self.verify_point_in_target_window(cx, cy):
+            return False, False, "Element at click point belongs to a different window."
         try:
             self._uia.Click(cx, cy)
             return True, True, f"Toggled '{ctrl.name}' via mouse click at ({cx}, {cy})."
@@ -928,18 +980,46 @@ class GuiBackend:
             return True, False, f"Set value on '{ctrl.name}' (length {len(text)})."
         raise GuiBackendError(f"Control '{ctrl.name}' does not support ValuePattern.SetValue.")
 
-    def type_text_control(self, control_id: int | None, text: str, *, stop_flag: Any = None) -> tuple[bool, bool, str]:
+    def type_text_control(
+        self,
+        control_id: int | None,
+        text: str,
+        *,
+        stop_flag: Any = None,
+        force_mouse: bool = False,
+    ) -> tuple[bool, bool, str]:
         ctrl, node = self._get_uia_node_for_control(control_id)
         if ctrl is None:
             raise GuiBackendError(f"Control id={control_id} not found.")
-        cx, cy = self._control_center(ctrl, node)
-        try:
+        # Auto mode: prefer ValuePattern.SetValue when not a password control
+        if not force_mouse and not getattr(ctrl, "is_password", False):
+            try:
+                if self._run_pattern_or_raise(control_id, "ValuePattern", lambda p: p.SetValue(str(text))):
+                    return True, False, f"Set value on '{ctrl.name}' via ValuePattern (length {len(text)})."
+            except GuiBackendError:
+                pass
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
+        if force_mouse:
+            ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+            if not ready_ok or center is None:
+                return False, False, ready_msg
+            cx, cy = center
+            if not self.verify_point_in_target_window(cx, cy):
+                return False, False, "Element at click point belongs to a different window."
             self._uia.Click(cx, cy)
-            for ch in str(text):
-                if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
-                    return False, True, "Typing stopped by user."
-                self._uia.SendKeys(ch, interval=0.01)
-            return True, True, f"Typed {len(text)} characters into '{ctrl.name}'."
+        elif node is not None and hasattr(node, "SetFocus"):
+            try:
+                node.SetFocus()
+            except Exception:
+                pass
+        try:
+            escaped = escape_sendkeys_literal(str(text))
+            if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
+                return False, True, "Typing stopped by user."
+            self._uia.SendKeys(escaped, interval=0.01)
+            return True, True, f"Typed {len(text)} literal characters into '{ctrl.name}'."
         except Exception as e:
             raise GuiBackendError(f"Typing failed: {type(e).__name__}") from None
 
@@ -966,6 +1046,9 @@ class GuiBackend:
         token = key_map.get(str(key or "").strip().lower())
         if token is None:
             raise GuiBackendError(f"Unsupported key '{key}'.")
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
         try:
             self._uia.SendKeys(token)
             return True, True, f"Pressed key '{key}'."
@@ -973,12 +1056,15 @@ class GuiBackend:
             raise GuiBackendError(f"Key press failed: {type(e).__name__}") from None
 
     def scroll(self, amount: int, *, control_id: int | None = None) -> tuple[bool, bool, str]:
+        fg_ok, fg_reason = self.ensure_foreground(self.get_snapshot_window(getattr(self, "current_snapshot_id", 0)))
+        if not fg_ok:
+            return False, False, fg_reason
         try:
             if control_id is not None:
-                ctrl, node = self._get_uia_node_for_control(control_id)
-                if ctrl is not None:
-                    cx, cy = self._control_center(ctrl, node)
-                    self._uia.MoveTo(cx, cy)
+                ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+                if not ready_ok or center is None:
+                    return False, False, ready_msg
+                self._uia.MoveTo(center[0], center[1])
             steps = max(1, min(10, abs(int(amount or 3))))
             if int(amount or 3) >= 0:
                 self._uia.WheelDown(wheelTimes=steps)
@@ -988,9 +1074,151 @@ class GuiBackend:
         except Exception as e:
             raise GuiBackendError(f"Scroll failed: {type(e).__name__}") from None
 
+    # ------------------------------------------------------------------
+    # Prompt 16T: Foreground guard, readiness, literal typing & verify
+    # ------------------------------------------------------------------
+
+    def get_foreground_info(self) -> tuple[int, str, str, bool]:
+        """Returns (hwnd, process_name, display_title, is_blocked) for the real foreground window."""
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if not hwnd:
+                return 0, "unknown", "(hidden)", False
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc_name, _elev, _denied = self._proc_info_fn(int(pid.value))
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, buf, 256)
+            raw_title = buf.value or ""
+            blocked = self.is_blocked_app(proc_name, raw_title, "")
+            title_ok = self.is_title_allowed(proc_name, raw_title) if hasattr(self, "is_title_allowed") else False
+            return hwnd, proc_name, (raw_title if title_ok else "(hidden)"), blocked
+        except Exception:
+            return 0, "unknown", "(hidden)", False
+
+    def ensure_foreground(self, window: WindowInfo | None, *, timeout_seconds: float = 2.0) -> tuple[bool, str]:
+        """Restores target if minimized, brings to foreground, verifies hwnd & non-blocked fg process."""
+        import time as _time
+        target_hwnd = int(getattr(self, "_active_hwnd", 0) or 0)
+        user32 = ctypes.windll.user32
+        if target_hwnd:
+            try:
+                if user32.IsIconic(target_hwnd):
+                    user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(target_hwnd)
+            except Exception:
+                pass
+        deadline = _time.monotonic() + max(0.0, float(timeout_seconds))
+        while True:
+            fg_hwnd, fg_proc, _fg_title, fg_blocked = self.get_foreground_info()
+            if fg_blocked:
+                return False, f"foreground window is a blocked app ({fg_proc})"
+            if not target_hwnd or fg_hwnd == target_hwnd:
+                return True, ""
+            if _time.monotonic() >= deadline:
+                return False, f"target window is not in the foreground (foreground: {fg_proc})"
+            _time.sleep(0.1)
+
+    def verify_point_in_target_window(self, x: int, y: int) -> bool:
+        """Checks that the window owning (x, y) matches the target top-level window handle."""
+        target_hwnd = int(getattr(self, "_active_hwnd", 0) or 0)
+        if not target_hwnd:
+            return True
+        try:
+            user32 = ctypes.windll.user32
+            pt = wintypes.POINT(int(x), int(y))
+            hwnd_at = int(user32.WindowFromPoint(pt) or 0)
+            if not hwnd_at:
+                return False
+            root_hwnd = int(user32.GetAncestor(hwnd_at, 2) or hwnd_at)  # GA_ROOT = 2
+            return root_hwnd == target_hwnd
+        except Exception:
+            return False
+
+    def wait_control_ready(self, control_id: int | None, *, timeout_seconds: float = 5.0) -> tuple[bool, tuple[int, int] | None, str]:
+        """Polls up to 5s (200ms steps) for a non-empty, on-screen rectangle and IsOffscreen == False."""
+        import time as _time
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            return False, None, f"Control id={control_id} not found."
+        deadline = _time.monotonic() + max(0.0, float(timeout_seconds))
+        last_rect: Any = None
+        last_offscreen: Any = None
+        while True:
+            offscreen = False
+            if node is not None:
+                try:
+                    offscreen = bool(getattr(node, "IsOffscreen", False))
+                except Exception:
+                    offscreen = False
+            last_offscreen = offscreen
+            try:
+                rect = getattr(ctrl, "rect", None)
+                if rect is None and node is not None:
+                    br = node.BoundingRectangle
+                    rect = (int(br.left), int(br.top), int(br.right), int(br.bottom))
+                last_rect = rect
+                if rect is not None and len(rect) == 4 and not offscreen:
+                    left, top, right, bottom = rect
+                    if right > left and bottom > top and right > 0 and bottom > 0:
+                        return True, ((left + right) // 2, (top + bottom) // 2), ""
+            except Exception:
+                pass
+            if _time.monotonic() >= deadline:
+                break
+            _time.sleep(0.2)
+
+        _fg_hwnd, fg_proc, fg_title, fg_blocked = self.get_foreground_info()
+        target_hwnd = int(getattr(self, "_active_hwnd", 0) or 0)
+        minimized = False
+        if target_hwnd:
+            try:
+                minimized = bool(ctypes.windll.user32.IsIconic(target_hwnd))
+            except Exception:
+                minimized = False
+        diag = (
+            f"Control not ready: rect={last_rect} IsOffscreen={last_offscreen} "
+            f"minimized={minimized} foreground={fg_proc} fg_title={fg_title} fg_blocked={fg_blocked}."
+        )
+        return False, None, diag
+
+    def read_control_text(self, control_id: int | None) -> str | None:
+        _ctrl, node = self._get_uia_node_for_control(control_id)
+        if node is None:
+            return None
+        try:
+            vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+            if vp is not None:
+                return str(vp.Value or "")
+        except Exception:
+            pass
+        return None
+
+    def verify_ctrl_a_selected(self, control_id: int | None) -> tuple[str, str]:
+        """Verifies ctrl+a selection via TextPattern; returns ('verified'|'failed'|'unverified', reason)."""
+        _ctrl, node = self._get_uia_node_for_control(control_id)
+        if node is None:
+            return "unverified", "TextPattern unavailable."
+        try:
+            tp_id = getattr(self._uia.PatternId, "TextPattern", None)
+            if tp_id is None:
+                return "unverified", "TextPattern unavailable."
+            tp = node.GetPattern(tp_id)
+            if tp is None:
+                return "unverified", "TextPattern unavailable."
+            doc = tp.DocumentRange.GetText(-1) or ""
+            sels = tp.GetSelection() or []
+            sel_text = "".join(r.GetText(-1) or "" for r in sels)
+            if sel_text == doc:
+                return "verified", "Selection matches full control text."
+            return "failed", f"Selection length {len(sel_text)} != text length {len(doc)}."
+        except Exception:
+            return "unverified", "TextPattern unavailable."
+
 
 class FakeGuiBackend:
-    """In-memory fake backend for Prompt 16A tests (zero desktop/COM/mouse/keyboard access)."""
+    """In-memory fake backend for Prompt 16A/16T tests (zero desktop/COM/mouse/keyboard access)."""
 
     def __init__(
         self,
@@ -1002,6 +1230,22 @@ class FakeGuiBackend:
         has_toggle: bool = True,
         has_value: bool = True,
         esc_pressed: bool = False,
+        target_hwnd: int = 100,
+        fg_hwnd: int = 100,
+        fg_process: str | None = None,
+        fg_title: str | None = None,
+        minimized: bool = False,
+        can_activate: bool = True,
+        activate_after_seconds: float = 0.0,
+        rect_ready_after_seconds: float = 0.0,
+        rect_never_ready: bool = False,
+        point_owner_hwnd: int | None = None,
+        has_text_pattern: bool = True,
+        select_on_ctrl_a: bool = True,
+        type_text_updates_value: bool = True,
+        blocked_apps: tuple[str, ...] | None = None,
+        mono_fn: Callable[[], float] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ):
         self.windows = list(windows)
         self.active_window = active_window or (self.windows[0] if self.windows else WindowInfo("Settings", "SystemSettings.exe", "ApplicationFrameWindow", True))
@@ -1011,8 +1255,27 @@ class FakeGuiBackend:
         self.has_toggle = has_toggle
         self.has_value = has_value
         self.esc_pressed = esc_pressed
+        self.target_hwnd = target_hwnd
+        self.fg_hwnd = fg_hwnd
+        self.fg_process = fg_process or self.active_window.process_name
+        self.fg_title = fg_title if fg_title is not None else self.active_window.title
+        self.minimized = minimized
+        self.restored_count = 0
+        self.can_activate = can_activate
+        self.activate_after_seconds = activate_after_seconds
+        self.rect_ready_after_seconds = rect_ready_after_seconds
+        self.rect_never_ready = rect_never_ready
+        self.point_owner_hwnd = point_owner_hwnd
+        self.has_text_pattern = has_text_pattern
+        self.select_on_ctrl_a = select_on_ctrl_a
+        self.type_text_updates_value = type_text_updates_value
+        self.blocked_apps = tuple(blocked_apps) if blocked_apps is not None else DEFAULT_SCREEN_BLOCKED_APPS
+        self._mono_fn = mono_fn
+        self._sleep_fn = sleep_fn
+        self._selected_text: dict[int, str] = {}
         self.current_snapshot_id = 1
         self.actions_log: list[dict[str, Any]] = []
+        self.real_inputs_sent: list[dict[str, Any]] = []
         self.on_action_hook: Callable[[str, int | None], None] | None = None
         for idx, c in enumerate(controls, start=1):
             cid = c.ctrl_id if c.ctrl_id is not None else idx
@@ -1028,6 +1291,87 @@ class FakeGuiBackend:
                 rect=c.rect if c.rect is not None else (100, 100, 220, 140),
             )
             self.values[cid] = ""
+
+    def _is_proc_blocked(self, proc_name: str) -> bool:
+        low = (proc_name or "").strip().lower()
+        stem = low[:-4] if low.endswith(".exe") else low
+        for b in self.blocked_apps:
+            bl = b.strip().lower()
+            bs = bl[:-4] if bl.endswith(".exe") else bl
+            if low == bl or stem == bs:
+                return True
+        return False
+
+    def get_foreground_info(self) -> tuple[int, str, str, bool]:
+        blocked = self._is_proc_blocked(self.fg_process)
+        return self.fg_hwnd, self.fg_process, self.fg_title, blocked
+
+    def ensure_foreground(self, window: WindowInfo | None, *, timeout_seconds: float = 2.0) -> tuple[bool, str]:
+        import time as _time
+        clock = self._mono_fn or _time.monotonic
+        pauser = self._sleep_fn or _time.sleep
+        if self.minimized and self.can_activate:
+            self.minimized = False
+            self.restored_count += 1
+        start = clock()
+        deadline = start + max(0.0, float(timeout_seconds))
+        while True:
+            if self.fg_hwnd != self.target_hwnd and self.can_activate and (clock() - start) >= self.activate_after_seconds:
+                self.fg_hwnd = self.target_hwnd
+                self.fg_process = self.active_window.process_name
+                self.fg_title = self.active_window.title
+            fg_hwnd, fg_proc, _fg_title, fg_blocked = self.get_foreground_info()
+            if fg_blocked:
+                return False, f"foreground window is a blocked app ({fg_proc})"
+            if fg_hwnd == self.target_hwnd:
+                return True, ""
+            if clock() >= deadline:
+                return False, f"target window is not in the foreground (foreground: {fg_proc})"
+            pauser(0.1)
+
+    def verify_point_in_target_window(self, x: int, y: int) -> bool:
+        owner = self.target_hwnd if self.point_owner_hwnd is None else self.point_owner_hwnd
+        return owner == self.target_hwnd
+
+    def wait_control_ready(self, control_id: int | None, *, timeout_seconds: float = 5.0) -> tuple[bool, tuple[int, int] | None, str]:
+        import time as _time
+        clock = self._mono_fn or _time.monotonic
+        pauser = self._sleep_fn or _time.sleep
+        ctrl = self.controls.get(control_id) if control_id is not None else None
+        if ctrl is None:
+            return False, None, f"Control id={control_id} not found."
+        start = clock()
+        deadline = start + max(0.0, float(timeout_seconds))
+        while True:
+            ready_time = (clock() - start) >= self.rect_ready_after_seconds
+            if not self.rect_never_ready and ready_time and ctrl.rect is not None:
+                l, t, r, b = ctrl.rect
+                if r > l and b > t and r > 0 and b > 0:
+                    return True, ((l + r) // 2, (t + b) // 2), ""
+            if clock() >= deadline:
+                break
+            pauser(0.2)
+        _h, fg_proc, fg_title, fg_blocked = self.get_foreground_info()
+        return False, None, (
+            f"Control not ready: rect={(0, 0, 0, 0) if self.rect_never_ready else ctrl.rect} "
+            f"IsOffscreen={self.rect_never_ready} minimized={self.minimized} "
+            f"foreground={fg_proc} fg_title={fg_title} fg_blocked={fg_blocked}."
+        )
+
+    def read_control_text(self, control_id: int | None) -> str | None:
+        if control_id is None or control_id not in self.values:
+            return None
+        return self.values[control_id]
+
+    def verify_ctrl_a_selected(self, control_id: int | None) -> tuple[str, str]:
+        if not self.has_text_pattern:
+            return "unverified", "TextPattern unavailable."
+        cid = control_id if control_id is not None else next(iter(self.values.keys()), None)
+        if cid is None:
+            return "unverified", "No edit control available."
+        if self.select_on_ctrl_a and self._selected_text.get(cid) == self.values.get(cid, ""):
+            return "verified", "Selection matches full control text."
+        return "failed", "Selection does not match control text."
 
     def list_windows(self) -> list[WindowInfo]:
         return list(self.windows)
@@ -1072,24 +1416,59 @@ class FakeGuiBackend:
     def click_control(self, control_id: int | None, *, force_mouse: bool = False) -> tuple[bool, bool, str]:
         ctrl = self.controls[control_id]  # type: ignore[index]
         used_real = bool(force_mouse or not self.has_invoke)
+        if used_real:
+            fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+            if not fg_ok:
+                return False, False, fg_reason
+            ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+            if not ready_ok or center is None:
+                return False, False, ready_msg
+            if not self.verify_point_in_target_window(center[0], center[1]):
+                return False, False, "Element at click point belongs to a different window."
+            self.real_inputs_sent.append({"kind": "click", "id": control_id, "point": center})
         self.actions_log.append({"kind": "click", "id": control_id, "real": used_real})
         self._run_hook("click", control_id)
         return True, used_real, f"Clicked '{ctrl.name}'."
 
     def double_click_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        if not self.verify_point_in_target_window(center[0], center[1]):
+            return False, False, "Element at click point belongs to a different window."
         ctrl = self.controls[control_id]  # type: ignore[index]
+        self.real_inputs_sent.append({"kind": "double_click", "id": control_id, "point": center})
         self.actions_log.append({"kind": "double_click", "id": control_id, "real": True})
         self._run_hook("double_click", control_id)
         return True, True, f"Double-clicked '{ctrl.name}'."
 
     def right_click_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
+        if not self.verify_point_in_target_window(center[0], center[1]):
+            return False, False, "Element at click point belongs to a different window."
         ctrl = self.controls[control_id]  # type: ignore[index]
+        self.real_inputs_sent.append({"kind": "right_click", "id": control_id, "point": center})
         self.actions_log.append({"kind": "right_click", "id": control_id, "real": True})
         self._run_hook("right_click", control_id)
         return True, True, f"Right-clicked '{ctrl.name}'."
 
     def hover_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+        if not fg_ok:
+            return False, False, fg_reason
+        ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+        if not ready_ok or center is None:
+            return False, False, ready_msg
         ctrl = self.controls[control_id]  # type: ignore[index]
+        self.real_inputs_sent.append({"kind": "hover", "id": control_id, "point": center})
         self.actions_log.append({"kind": "hover", "id": control_id, "real": True})
         self._run_hook("hover", control_id)
         return True, True, f"Hovered '{ctrl.name}'."
@@ -1097,6 +1476,16 @@ class FakeGuiBackend:
     def toggle_control(self, control_id: int | None, *, force_mouse: bool = False) -> tuple[bool, bool, str]:
         ctrl = self.controls[control_id]  # type: ignore[index]
         used_real = bool(force_mouse or not self.has_toggle)
+        if used_real:
+            fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+            if not fg_ok:
+                return False, False, fg_reason
+            ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+            if not ready_ok or center is None:
+                return False, False, ready_msg
+            if not self.verify_point_in_target_window(center[0], center[1]):
+                return False, False, "Element at click point belongs to a different window."
+            self.real_inputs_sent.append({"kind": "toggle_click", "id": control_id, "point": center})
         new_state = "ON" if str(ctrl.toggle_state).upper() != "ON" else "OFF"
         self.controls[control_id] = ControlInfo(  # type: ignore[index]
             control_type=ctrl.control_type,
@@ -1116,23 +1505,57 @@ class FakeGuiBackend:
     def set_value_control(self, control_id: int | None, text: str) -> tuple[bool, bool, str]:
         if not self.has_value:
             raise GuiBackendError("ValuePattern unavailable.")
-        self.values[control_id] = str(text)  # type: ignore[index]
+        if self.type_text_updates_value:
+            self.values[control_id] = str(text)  # type: ignore[index]
         self.actions_log.append({"kind": "set_value", "id": control_id, "real": False, "len": len(text)})
         self._run_hook("set_value", control_id)
         return True, False, f"Set value length {len(text)}."
 
-    def type_text_control(self, control_id: int | None, text: str, *, stop_flag: Any = None) -> tuple[bool, bool, str]:
-        self.values[control_id] = self.values.get(control_id, "") + str(text)  # type: ignore[index]
-        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(text)})
+    def type_text_control(
+        self,
+        control_id: int | None,
+        text: str,
+        *,
+        stop_flag: Any = None,
+        force_mouse: bool = False,
+    ) -> tuple[bool, bool, str]:
+        ctrl = self.controls[control_id]  # type: ignore[index]
+        if not force_mouse and self.has_value and not ctrl.is_password:
+            return self.set_value_control(control_id, text)
+        fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+        if not fg_ok:
+            return False, False, fg_reason
+        if force_mouse:
+            ready_ok, center, ready_msg = self.wait_control_ready(control_id)
+            if not ready_ok or center is None:
+                return False, False, ready_msg
+            if not self.verify_point_in_target_window(center[0], center[1]):
+                return False, False, "Element at click point belongs to a different window."
+        escaped = escape_sendkeys_literal(text)
+        self.real_inputs_sent.append({"kind": "send_keys_literal", "id": control_id, "escaped": escaped, "literal": text})
+        if self.type_text_updates_value:
+            self.values[control_id] = self.values.get(control_id, "") + str(text)  # type: ignore[index]
+        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(text), "escaped": escaped})
         self._run_hook("type_text", control_id)
         return True, True, f"Typed length {len(text)}."
 
     def press_key(self, key: str) -> tuple[bool, bool, str]:
+        fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+        if not fg_ok:
+            return False, False, fg_reason
+        self.real_inputs_sent.append({"kind": "press_key", "key": key})
+        if key == "ctrl+a" and self.select_on_ctrl_a:
+            for cid, val in self.values.items():
+                self._selected_text[cid] = val
         self.actions_log.append({"kind": "press_key", "key": key, "real": True})
         self._run_hook("press_key", None)
         return True, True, f"Pressed '{key}'."
 
     def scroll(self, amount: int, *, control_id: int | None = None) -> tuple[bool, bool, str]:
+        fg_ok, fg_reason = self.ensure_foreground(self.active_window)
+        if not fg_ok:
+            return False, False, fg_reason
+        self.real_inputs_sent.append({"kind": "scroll", "id": control_id, "amount": amount})
         self.actions_log.append({"kind": "scroll", "id": control_id, "amount": amount, "real": True})
         self._run_hook("scroll", control_id)
         return True, True, f"Scrolled {amount}."

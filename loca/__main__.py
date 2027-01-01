@@ -335,6 +335,7 @@ def run_gui_demo(
         blocked_apps=config.brain.screen_blocked_apps,
     )
     agent = app_agent if app_agent is not None else AppAgent(settings=config, stop_flag=stop_flag)
+    emit("Note: close any existing Notepad window holding unsaved text before running --gui-demo.")
     open_tool = next(t for t in agent.tools() if t.name == "open_app")
     open_res = open_tool.handler(app="notepad")
     emit(f"Step 1 (open Notepad): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
@@ -361,16 +362,28 @@ def run_gui_demo(
         return 1
     emit(f"Step 2 (observe Notepad): PASS - snapshot={read_res.snapshot_id} edit_id={edit_ctrl.ctrl_id}")
 
+    def _status_label(res: Any) -> str:
+        if not res.ok or getattr(res, "verified", "failed") == "failed":
+            return "FAIL"
+        if getattr(res, "verified", "verified") == "unverified":
+            return "UNVERIFIED"
+        return "PASS"
+
     type_res = executor.execute(
         GuiAction(kind="type_text", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, text="LOCA gui demo")
     )
-    emit(f"Step 3 (type_text): {'PASS' if type_res.ok else 'FAIL'} before={type_res.before} after={type_res.after} - {type_res.message}")
+    emit(f"Step 3 (type_text): {_status_label(type_res)} before={type_res.before} after={type_res.after} - {type_res.message}")
 
     key_res = executor.execute(
-        GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, key="ctrl+a")
+        GuiAction(kind="press_key", snapshot_id=read_res.snapshot_id, control_id=edit_ctrl.ctrl_id, key="ctrl+a")
     )
-    emit(f"Step 4 (press_key ctrl+a): {'PASS' if key_res.ok else 'FAIL'} - {key_res.message}")
-    return 0 if (type_res.ok and key_res.ok) else 1
+    emit(f"Step 4 (press_key ctrl+a): {_status_label(key_res)} - {key_res.message}")
+
+    if hasattr(be, "get_foreground_info"):
+        _fh, fp, _ft, fb = be.get_foreground_info()
+        emit(f"Foreground after demo: {fp} (blocked={fb})")
+
+    return 0 if (type_res.ok and key_res.ok and type_res.verified != "failed" and key_res.verified != "failed") else 1
 
 
 def run_gui_dump_menu(

@@ -2260,3 +2260,19 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16T: Foreground guard, literal typing, honest verification for GUI input (2027-01-01)
+
+### Created
+- tests/test_prompt_16t.py :: Added 6 tests covering blocked foreground refusal, activation wait, minimized restore, point-owner check, literal SendKeys escaping, 5s readiness diagnostics, and honest ctrl+a / type_text verification
+
+### Modified
+- docs/DESIGN.md :: Added foreground guard, literal typing, and honest verification note under Section 18
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16T and added Prompt 16T Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16T foreground guard, literal typing, and UNVERIFIED verification rules
+- loca/__main__.py :: Updated run_gui_demo() to warn about existing Notepad windows, print PASS/FAIL/UNVERIFIED honestly, pass edit control_id to ctrl+a, and report foreground after demo
+- loca/agents/gui_actions.py :: Added GuiActionResult.verified ("verified"|"failed"|"unverified"), honest type_text/set_value/ctrl+a verification, and auto-mode force_mouse forwarding
+- loca/agents/gui_backend.py :: Added escape_sendkeys_literal(), get_foreground_info(), ensure_foreground(), verify_point_in_target_window(), wait_control_ready(), read_control_text(), verify_ctrl_a_selected(), and upgraded FakeGuiBackend
+
+### Deleted
+- none

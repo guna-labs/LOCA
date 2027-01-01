@@ -571,6 +571,7 @@ Reverted in Prompt 13Z (13-REVERT) on 2026-12-16 by the user's decision; restore
 - **Safety & Esc Stop:** Every action targets a control ID from the latest increasing `snapshot_id`; older IDs are refused as `"stale"`. Before every action and during typing, LOCA checks `StopFlag` and Win32 `GetAsyncKeyState(0x1B)` (both pressed and since-last-call bits). `data/gui_log.jsonl` records metadata and `text_length` only — typed text is never logged.
 - **CLI Consent Step (Prompt 16R):** `ensure_gui_consent_cli()` in `loca/__main__.py` lets `--gui-demo` and `--gui-dump-menu` prompt interactively (`confirm (yes/no)> `) via a daemon thread with `join(timeout=30)` (no `msvcrt`), accepting only exact trimmed case-insensitive `"yes"`, recording consent in `ConsentStore`, and continuing in the same run.
 - **Real-Class Contract Lesson (Prompt 16S):** CLI paths must be contract-tested against real classes (not fakes), invoking `open_app` via `AppAgent.tools()`.
+- **Foreground Guard & Literal Typing (Prompt 16T):** `GuiBackend` enforces `ensure_foreground()` (restore if minimized, poll `GetForegroundWindow()` up to 2 s, independent blocked-app check on the real foreground process), `verify_point_in_target_window()`, `wait_control_ready()` (5 s diagnostic poll), `escape_sendkeys_literal()`, and `TextPattern`-based `verify_ctrl_a_selected()`. `GuiActionResult.verified` distinguishes `"verified"`, `"failed"`, and `"unverified"` so `--gui-demo` never prints `PASS` for an unverifiable step.
 
 
 

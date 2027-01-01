@@ -59,6 +59,7 @@ class GuiActionResult:
     windows_disappeared: tuple[str, ...] = ()
     used_real_input: bool = False
     message: str = ""
+    verified: str = "verified"  # "verified" | "failed" | "unverified"
 
 
 class GuiActionExecutor:
@@ -269,6 +270,34 @@ class GuiActionExecutor:
         appeared = tuple(sorted(wins_after - wins_before))
         disappeared = tuple(sorted(wins_before - wins_after))
 
+        verified_status = "verified" if ok else "failed"
+        verify_note = ""
+        if ok and action.kind in ("type_text", "set_value") and action.control_id is not None:
+            actual_text = self.backend.read_control_text(action.control_id) if hasattr(self.backend, "read_control_text") else None
+            if actual_text is not None:
+                if actual_text == action.text or actual_text.endswith(action.text):
+                    verified_status = "verified"
+                else:
+                    ok = False
+                    verified_status = "failed"
+                    verify_note = f" (verification failed: expected length {len(action.text)}, got {len(actual_text)})"
+            elif after.get("value_length", 0) == before.get("value_length", 0) and len(action.text) > 0:
+                ok = False
+                verified_status = "failed"
+                verify_note = " (verification failed: control value length did not change)"
+        elif ok and action.kind == "press_key" and str(action.key or "").strip().lower() == "ctrl+a":
+            if hasattr(self.backend, "verify_ctrl_a_selected"):
+                v_status, v_reason = self.backend.verify_ctrl_a_selected(action.control_id)
+                verified_status = v_status
+                if v_status == "failed":
+                    ok = False
+                    verify_note = f" (verification failed: {v_reason})"
+                elif v_status == "unverified":
+                    verify_note = f" ({v_reason})"
+            else:
+                verified_status = "unverified"
+                verify_note = " (TextPattern unavailable.)"
+
         # 8. Audit log (never logs typed text)
         self._write_audit(
             action=action,
@@ -288,7 +317,8 @@ class GuiActionExecutor:
             windows_appeared=appeared,
             windows_disappeared=disappeared,
             used_real_input=used_real_input,
-            message=msg or ("Action completed." if ok else "Action failed."),
+            message=(msg or ("Action completed." if ok else "Action failed.")) + verify_note,
+            verified=verified_status,
         )
 
     def _read_state_safe(self, control_id: int | None) -> dict[str, Any]:
@@ -321,7 +351,10 @@ class GuiActionExecutor:
         if k == "set_value":
             return self.backend.set_value_control(cid, action.text)
         if k == "type_text":
-            return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag)
+            try:
+                return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag, force_mouse=force_mouse)
+            except TypeError:
+                return self.backend.type_text_control(cid, action.text, stop_flag=self.stop_flag)
         if k == "press_key":
             return self.backend.press_key(action.key)
         if k == "scroll":
