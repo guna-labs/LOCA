@@ -68,7 +68,7 @@ def test_gui_demo_end_to_end_real_app_agent_and_failure(tmp_path: Path):
         list_apps_fn=lambda stop_flag=None: fake_apps_json,
         launcher_fn=launched_ids.append,
     )
-    notepad_win = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True)
+    notepad_win = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True, hwnd=100, pid=1000)
     fake_be = FakeGuiBackend(
         windows=[notepad_win],
         controls=[ControlInfo("Edit", "Text Editor", True, ctrl_id=1)],
@@ -127,7 +127,7 @@ def test_gui_dump_menu_lists_gates_no_click_and_refuses_bad_path(tmp_path: Path)
     target_dir = tmp_path / "MyFolder"
     target_dir.mkdir()
     opened: list[str] = []
-    explorer_win = WindowInfo(tmp_path.name, "explorer.exe", "CabinetWClass", True)
+    explorer_win = WindowInfo(tmp_path.name, "explorer.exe", "CabinetWClass", True, hwnd=100, pid=1000)
     fake_be = FakeGuiBackend(
         windows=[explorer_win],
         controls=[

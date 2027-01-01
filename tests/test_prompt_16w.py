@@ -11,7 +11,7 @@ from loca.agents.gui_backend import ControlInfo, FakeGuiBackend, GuiBackend, Win
 from loca.utils.config import BrainConfig, NetworkConfig, Settings
 from loca.utils.consent import ConsentStore
 
-NOTEPAD_WIN = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True)
+NOTEPAD_WIN = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True, hwnd=100, pid=1000)
 
 
 def _make_exec(tmp_path: Path, backend: FakeGuiBackend):

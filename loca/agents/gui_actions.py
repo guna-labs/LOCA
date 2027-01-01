@@ -246,17 +246,18 @@ class GuiActionExecutor:
         elif hasattr(self.backend, "get_snapshot_window"):
             window = self.backend.get_snapshot_window(action.snapshot_id)
 
-        # 3b. Window identity check (HWND + PID, never title)
+        # 3b. Window identity check (HWND + PID, fail closed, never title)
         t_hwnd = int(getattr(window, "hwnd", 0) or 0) if window is not None else 0
         t_pid = int(getattr(window, "pid", 0) or 0) if window is not None else 0
         if window is not None and hasattr(self.backend, "verify_window_identity"):
             id_ok, id_msg = self.backend.verify_window_identity(window)
             if not id_ok:
                 fg_h, fg_p = self._get_fg_info()
+                id_reason = "identity_unknown" if "identity unknown" in (id_msg or "").lower() else "window_changed"
                 res = GuiActionResult(
                     ok=False,
                     decision=REFUSE,
-                    reason="window_changed",
+                    reason=id_reason,
                     verified="failed",
                     message=id_msg or "target window is gone or changed",
                     foreground_process=fg_p,
@@ -265,7 +266,7 @@ class GuiActionExecutor:
                     target_pid=t_pid,
                 )
                 self._write_audit(
-                    action=action, control=control, decision=REFUSE, reason="window_changed", ok=False,
+                    action=action, control=control, decision=REFUSE, reason=id_reason, ok=False,
                     before={}, after={}, foreground_process=fg_p, foreground_hwnd=fg_h, target_hwnd=t_hwnd, target_pid=t_pid,
                 )
                 return res

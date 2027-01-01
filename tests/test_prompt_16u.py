@@ -20,7 +20,7 @@ from loca.agents.gui_backend import (
 from loca.utils.config import BrainConfig, NetworkConfig, Settings
 from loca.utils.consent import ConsentStore
 
-NOTEPAD_WIN = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True)
+NOTEPAD_WIN = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True, hwnd=100, pid=1000)
 
 
 def _make_exec(tmp_path: Path, backend: FakeGuiBackend, *, input_mode: str = "auto"):
@@ -225,7 +225,7 @@ def test_disappeared_control_and_dump_control_never_prints_values(tmp_path: Path
 
     # Blocked app refused
     blocked_be = GuiBackend(uia_mod=fake_uia)
-    blocked_be.list_windows = lambda: [WindowInfo("Code", "Code.exe", "Chrome_WidgetWin_1", True)]  # type: ignore[method-assign]
+    blocked_be.list_windows = lambda: [WindowInfo("Code", "Code.exe", "Chrome_WidgetWin_1", True, hwnd=100, pid=1000)]  # type: ignore[method-assign]
     outs_b: list[str] = []
     rc_b = main_mod.run_gui_dump_control("code", cfg, backend=blocked_be, consent_store=store, output_fn=outs_b.append)
     assert rc_b != 0 and any("blocked app" in ln.lower() for ln in outs_b)

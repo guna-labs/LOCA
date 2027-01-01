@@ -478,6 +478,7 @@ def run_gui_demo_toggle(
     toggle_name: str = "Night light",
     config: Settings | None = None,
     *,
+    page: str = "display",
     sys_win_agent: Any | None = None,
     backend: Any | None = None,
     consent_store: Any | None = None,
@@ -487,12 +488,12 @@ def run_gui_demo_toggle(
     mono_fn: Callable[[], float] | None = None,
     audit_log_path: Path | None = None,
 ) -> int:
-    """Dev command: opens Night light page, toggles named TogglePattern control, verifies flip, ALWAYS reverts in finally."""
+    """Dev command: opens Settings page (default 'display'), toggles named TogglePattern control, verifies flip, ALWAYS reverts in finally."""
     import time as _time
     from loca.agents.gui_actions import GuiAction, GuiActionExecutor
     from loca.agents.gui_backend import GuiBackend
     from loca.agents.gui_gate import normalize_control_name
-    from loca.agents.system_windows import SystemWindowsAgent
+    from loca.agents.system_windows import SystemWindowsAgent, validate_settings_slug
     from loca.utils.consent import ConsentStore
 
     emit = output_fn or print
@@ -500,6 +501,13 @@ def run_gui_demo_toggle(
     clock = mono_fn or _time.monotonic
     store = consent_store if consent_store is not None else ConsentStore()
     cfg = config if config is not None else load_config()
+
+    slug = str(page or "").strip()
+    try:
+        slug = validate_settings_slug(slug)
+    except Exception:
+        emit(f"FAIL: invalid --page slug '{slug}' (must match ^[a-z0-9]+(-[a-z0-9]+)*$, max 40 chars).")
+        return 1
 
     ok_consent, consent_rc = ensure_gui_consent_cli(
         store,
@@ -527,8 +535,8 @@ def run_gui_demo_toggle(
     )
     win_agent = sys_win_agent if sys_win_agent is not None else SystemWindowsAgent()
     osp_tool = next(t for t in win_agent.tools() if t.name == "open_settings_page")
-    open_res = osp_tool.handler(page="nightlight")
-    emit(f"Step 1 (open nightlight settings): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
+    open_res = osp_tool.handler(page=slug)
+    emit(f"Step 1 (open {slug} settings): {'PASS' if open_res.ok else 'FAIL'} - {open_res.message}")
     if not open_res.ok:
         return 1
 
@@ -543,20 +551,43 @@ def run_gui_demo_toggle(
             return 1
         pauser(0.25)
 
+    def _emit_candidates() -> None:
+        want_c = normalize_control_name(toggle_name)
+        matches = [c for c in (read_res.controls or ()) if want_c and want_c in normalize_control_name(c.name)]
+        emit("CANDIDATES:")
+        if not matches:
+            emit("  (none)")
+            return
+        for c in matches[:15]:
+            pats = ",".join(getattr(c, "patterns", ()) or ()) or "none"
+            tstate = str(c.toggle_state).upper() if c.toggle_state is not None else "none"
+            rect_s = str(getattr(c, "rect", None))
+            emit(
+                f"  id={c.ctrl_id} type={c.control_type} class={getattr(c, 'class_name', '') or '-'} "
+                f"patterns=[{pats}] state={tstate} enabled={bool(c.enabled)} rect={rect_s}"
+            )
+
     want_norm = normalize_control_name(toggle_name)
-    toggle_ctrl = next(
-        (
-            c for c in read_res.controls
-            if normalize_control_name(c.name) == want_norm
-            and c.toggle_state is not None
-            and str(c.toggle_state).upper() in ("ON", "OFF")
-            and c.ctrl_id is not None
-        ),
-        None,
-    )
-    if toggle_ctrl is None:
+    toggle_matches = [
+        c for c in (read_res.controls or ())
+        if normalize_control_name(c.name) == want_norm
+        and c.ctrl_id is not None
+        and (
+            ("TogglePattern" in (getattr(c, "patterns", ()) or ()))
+            or (c.toggle_state is not None)
+        )
+        and c.toggle_state is not None
+        and str(c.toggle_state).upper() in ("ON", "OFF")
+    ]
+    if len(toggle_matches) == 0:
         emit("FAIL: cannot read state")
+        _emit_candidates()
         return 1
+    if len(toggle_matches) > 1:
+        emit(f"FAIL: ambiguous ({len(toggle_matches)} matching toggle controls for '{toggle_name}')")
+        _emit_candidates()
+        return 1
+    toggle_ctrl = toggle_matches[0]
 
     before_state = str(toggle_ctrl.toggle_state).upper()
     win_obj = be.get_snapshot_window(read_res.snapshot_id) if hasattr(be, "get_snapshot_window") else None
@@ -801,7 +832,14 @@ def main(lock_path: Any | None = None) -> int:
         const="Night light",
         default=None,
         metavar="NAME",
-        help="Developer desktop check: open Night light settings, toggle NAME, verify flip, and revert (default: Night light).",
+        help="Developer desktop check: open Settings page (default: display), toggle NAME, verify flip, and revert (default: Night light).",
+    )
+    parser.add_argument(
+        "--page",
+        type=str,
+        default="display",
+        metavar="SLUG",
+        help="With --gui-demo-toggle, ms-settings page slug to open (default: display).",
     )
     parser.add_argument(
         "--gui-dump-menu",
@@ -968,7 +1006,7 @@ def main(lock_path: Any | None = None) -> int:
             if args.gui_demo:
                 return run_gui_demo(config)
             if args.gui_demo_toggle is not None:
-                return run_gui_demo_toggle(args.gui_demo_toggle, config)
+                return run_gui_demo_toggle(args.gui_demo_toggle, config, page=args.page)
             if args.gui_dump_control is not None:
                 return run_gui_dump_control(args.gui_dump_control, config)
             return run_gui_dump_menu(args.gui_dump_menu, config)

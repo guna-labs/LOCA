@@ -2348,3 +2348,26 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 16Y: Real window identity (fail closed), Display-page toggle demo, candidate diagnostics (2027-01-01)
+
+### Created
+- tests/test_prompt_16y.py :: Added 8 tests covering top-level HWND/PID walk, fail-closed identity_unknown refusal across all real inputs, gone/PID mismatch, title-free re-resolution, Display-page toggle selection vs navigation card, none/ambiguous/unknown CANDIDATES blocks, --page slug validation, and nightlight-page style tree refusal
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 16Y design note on top-level identity walk, fail-closed checks, and Display-page toggle demo with CANDIDATES block
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16Y and added Prompt 16Y Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16Y rules for fail-closed top-level identity and strict Toggle+state selection
+- loca/__main__.py :: Defaulted --gui-demo-toggle to --page display with validate_settings_slug(), strict exact-name Toggle+state selection, and bounded CANDIDATES block (max 15 lines)
+- loca/agents/gui_actions.py :: Mapped identity_unknown failures to reason="identity_unknown" and message="target identity unknown"
+- loca/agents/gui_backend.py :: Added resolve_top_level_identity(), WindowInfo.identity_unknown, ControlInfo.patterns, captured HWND/PID/signatures/patterns in read_window(), enforced fail-closed verify_window_identity(), and preserved patterns/signatures in FakeGuiBackend
+- tests/test_prompt_16a.py :: Added realistic non-zero hwnd=100, pid=1000 to fake WindowInfo fixtures
+- tests/test_prompt_16s.py :: Added realistic non-zero hwnd=100, pid=1000 to fake WindowInfo fixtures
+- tests/test_prompt_16t.py :: Added realistic non-zero hwnd=100, pid=1000 to fake WindowInfo fixtures
+- tests/test_prompt_16u.py :: Added realistic non-zero hwnd=100, pid=1000 to fake WindowInfo fixtures
+- tests/test_prompt_16v.py :: Added realistic non-zero hwnd=100, pid=1000 to fake WindowInfo fixtures
+- tests/test_prompt_16w.py :: Added realistic non-zero hwnd=100, pid=1000 to fake WindowInfo fixtures
+
+### Deleted
+- none

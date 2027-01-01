@@ -281,6 +281,7 @@ class WindowInfo:
     is_blocked: bool = False
     hwnd: int = 0
     pid: int = 0
+    identity_unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -298,6 +299,52 @@ class ControlInfo:
     class_name: str = ""
     tree_pos: int = -1
     sibling_index: int = 0
+    patterns: tuple[str, ...] = ()
+
+
+def resolve_top_level_identity(node: Any, fallback_win: Any = None) -> tuple[int, int]:
+    """Walks up GetParentControl() to find the first ancestor with non-zero NativeWindowHandle.
+
+    Returns (hwnd, pid). Returns (0, 0) if no valid top-level handle/pid can be obtained.
+    """
+    cur = node
+    seen: set[int] = set()
+    for _ in range(32):
+        if cur is None:
+            break
+        obj_id = id(cur)
+        if obj_id in seen:
+            break
+        seen.add(obj_id)
+        try:
+            h = int(getattr(cur, "NativeWindowHandle", 0) or 0)
+        except Exception:
+            h = 0
+        if h > 0:
+            try:
+                p = int(getattr(cur, "ProcessId", 0) or 0)
+            except Exception:
+                p = 0
+            return h, p
+        get_parent = getattr(cur, "GetParentControl", None)
+        if not callable(get_parent):
+            break
+        try:
+            cur = get_parent()
+        except Exception:
+            break
+    if fallback_win is not None:
+        try:
+            h = int(getattr(fallback_win, "NativeWindowHandle", 0) or 0)
+        except Exception:
+            h = 0
+        try:
+            p = int(getattr(fallback_win, "ProcessId", 0) or 0)
+        except Exception:
+            p = 0
+        if h > 0:
+            return h, p
+    return 0, 0
 
 
 @dataclass(frozen=True)
@@ -662,6 +709,22 @@ class GuiBackend:
                 except Exception:
                     pass
 
+        aid = str(self._safe_prop(node, "AutomationId", "") or "").strip()
+        cls_name = str(self._safe_prop(node, "ClassName", "") or "").strip()
+        rect_val: tuple[int, int, int, int] | None = None
+        try:
+            r = getattr(node, "BoundingRectangle", None)
+            if r is not None:
+                left = int(getattr(r, "left", 0) or 0)
+                top = int(getattr(r, "top", 0) or 0)
+                right = int(getattr(r, "right", 0) or 0)
+                bottom = int(getattr(r, "bottom", 0) or 0)
+                if right > left and bottom > top:
+                    rect_val = (left, top, right, bottom)
+        except Exception:
+            rect_val = None
+        pats = tuple(sorted(supported_patterns(node, self._uia)))
+
         return (
             ControlInfo(
                 control_type=norm_type,
@@ -670,6 +733,10 @@ class GuiBackend:
                 toggle_state=toggle_state,
                 checked=checked,
                 selected=selected,
+                rect=rect_val,
+                automation_id=aid,
+                class_name=cls_name,
+                patterns=pats,
             ),
             True,
         )
@@ -819,7 +886,28 @@ class GuiBackend:
 
             selected_ctrls: list[ControlInfo] = []
             lines: list[str] = []
-            for idx, (_pos, ctrl, _tgl, _inter, _gs) in enumerate(selected_items, start=1):
+            sig_counts: dict[tuple[str, str, str, str], int] = {}
+            for _pos, ctrl in all_named:
+                sig = (
+                    ctrl.control_type.strip().lower(),
+                    ctrl.class_name.strip(),
+                    ctrl.name.strip(),
+                    ctrl.automation_id.strip(),
+                )
+                sig_counts[sig] = sig_counts.get(sig, 0)
+            sig_seen_map: dict[tuple[str, str, str, str], int] = {}
+            sib_by_pos: dict[int, int] = {}
+            for pos, ctrl in all_named:
+                sig = (
+                    ctrl.control_type.strip().lower(),
+                    ctrl.class_name.strip(),
+                    ctrl.name.strip(),
+                    ctrl.automation_id.strip(),
+                )
+                sib_by_pos[pos] = sig_seen_map.get(sig, 0)
+                sig_seen_map[sig] = sib_by_pos[pos] + 1
+
+            for idx, (pos, ctrl, _tgl, _inter, _gs) in enumerate(selected_items, start=1):
                 numbered = ControlInfo(
                     control_type=ctrl.control_type,
                     name=ctrl.name,
@@ -828,6 +916,13 @@ class GuiBackend:
                     checked=ctrl.checked,
                     selected=ctrl.selected,
                     ctrl_id=idx,
+                    is_password=ctrl.is_password,
+                    rect=ctrl.rect,
+                    automation_id=ctrl.automation_id,
+                    class_name=ctrl.class_name,
+                    tree_pos=pos,
+                    sibling_index=sib_by_pos.get(pos, 0),
+                    patterns=ctrl.patterns,
                 )
                 selected_ctrls.append(numbered)
                 lines.append(_format_control_line(numbered))
@@ -847,6 +942,11 @@ class GuiBackend:
                 truncated_by_chars = True
                 partial = True
 
+            win_hwnd, win_pid = resolve_top_level_identity(win_ctrl, fallback_win=win_ctrl)
+            if win_pid == 0 and pid:
+                win_pid = int(pid or 0)
+            id_unknown = (win_hwnd <= 0 or win_pid <= 0)
+
             self.current_snapshot_id = getattr(self, "current_snapshot_id", 0) + 1
             snap_id = self.current_snapshot_id
             win_info_obj = WindowInfo(
@@ -857,6 +957,9 @@ class GuiBackend:
                 is_elevated=bool(target_elevated),
                 is_secure_desktop=False,
                 is_blocked=False,
+                hwnd=win_hwnd,
+                pid=win_pid,
+                identity_unknown=id_unknown,
             )
             self._snapshots = {snap_id: (win_info_obj, {c.ctrl_id: (c, None) for c in selected_ctrls if c.ctrl_id is not None})}
 
@@ -917,22 +1020,23 @@ class GuiBackend:
         return pair[0], self._resolve_live_uia_node(pair[0])
 
     def verify_window_identity(self, window: WindowInfo | None) -> tuple[bool, str]:
-        """Verifies native HWND is still valid and belongs to the exact same PID (never uses title)."""
+        """Verifies native HWND is valid and belongs to the exact same PID (FAIL CLOSED, never uses title)."""
         if window is None:
             return True, ""
+        if getattr(window, "identity_unknown", False):
+            return False, "target identity unknown"
         hwnd = int(getattr(window, "hwnd", 0) or 0)
         expected_pid = int(getattr(window, "pid", 0) or 0)
-        if not hwnd:
-            return True, ""
+        if hwnd <= 0 or expected_pid <= 0:
+            return False, "target identity unknown"
         try:
             user32 = ctypes.windll.user32
             if not user32.IsWindow(hwnd):
                 return False, "target window is gone or changed"
-            if expected_pid > 0:
-                cur_pid = wintypes.DWORD(0)
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(cur_pid))
-                if int(cur_pid.value) != expected_pid:
-                    return False, "target window is gone or changed"
+            cur_pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(cur_pid))
+            if int(cur_pid.value) != expected_pid:
+                return False, "target window is gone or changed"
             return True, ""
         except Exception:
             return False, "target window is gone or changed"
@@ -1675,6 +1779,11 @@ class FakeGuiBackend:
                 ctrl_id=cid,
                 is_password=c.is_password,
                 rect=c.rect if c.rect is not None else (100, 100, 220, 140),
+                automation_id=c.automation_id,
+                class_name=c.class_name,
+                tree_pos=c.tree_pos,
+                sibling_index=c.sibling_index,
+                patterns=c.patterns,
             )
             self.values[cid] = ""
 
@@ -1745,6 +1854,13 @@ class FakeGuiBackend:
         )
 
     def verify_window_identity(self, window: WindowInfo | None) -> tuple[bool, str]:
+        if window is not None:
+            if getattr(window, "identity_unknown", False):
+                return False, "target identity unknown"
+            hwnd = int(getattr(window, "hwnd", 0) or 0)
+            pid = int(getattr(window, "pid", 0) or 0)
+            if hwnd <= 0 or pid <= 0:
+                return False, "target identity unknown"
         if not getattr(self, "window_alive", True):
             return False, "target window is gone or changed"
         if window is not None and getattr(window, "pid", 0):

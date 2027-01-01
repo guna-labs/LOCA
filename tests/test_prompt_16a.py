@@ -23,9 +23,9 @@ from loca.utils.config import BrainConfig, ConfigError, LaneConfig, NetworkConfi
 from loca.utils.consent import ConsentStore, GUI_CONSENT_TEXT, GUI_CONSENT_VERSION
 
 
-EXPLORER_WIN = WindowInfo("Documents", "explorer.exe", "CabinetWClass", True)
-SETTINGS_WIN = WindowInfo("Settings", "SystemSettings.exe", "ApplicationFrameWindow", True)
-NOTEPAD_WIN = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True)
+EXPLORER_WIN = WindowInfo("Documents", "explorer.exe", "CabinetWClass", True, hwnd=100, pid=1000)
+SETTINGS_WIN = WindowInfo("Settings", "SystemSettings.exe", "ApplicationFrameWindow", True, hwnd=100, pid=1000)
+NOTEPAD_WIN = WindowInfo("Untitled - Notepad", "notepad.exe", "Notepad", True, hwnd=100, pid=1000)
 
 
 # ---------------------------------------------------------------------------
@@ -84,14 +84,14 @@ def test_normalization_exact_vs_contains_and_safety_rules():
     # Password control, blocked app, elevated window -> REFUSE
     assert classify(GuiAction("click", 1, 1), ControlInfo("Edit", "Password", True, is_password=True, ctrl_id=1), NOTEPAD_WIN).decision == REFUSE
     assert classify(GuiAction("type_text", 1, 1, text="abc"), ControlInfo("Edit", "Password", True, is_password=True, ctrl_id=1), NOTEPAD_WIN).decision == REFUSE
-    assert classify(GuiAction("click", 1, 1), ControlInfo("Button", "Open", True, ctrl_id=1), WindowInfo("Code", "Code.exe", "Chrome_WidgetWin_1", True)).decision == REFUSE
-    assert classify(GuiAction("click", 1, 1), ControlInfo("Button", "Open", True, ctrl_id=1), WindowInfo("Admin", "app.exe", "Win", True, is_elevated=True)).decision == REFUSE
+    assert classify(GuiAction("click", 1, 1), ControlInfo("Button", "Open", True, ctrl_id=1), WindowInfo("Code", "Code.exe", "Chrome_WidgetWin_1", True, hwnd=100, pid=1000)).decision == REFUSE
+    assert classify(GuiAction("click", 1, 1), ControlInfo("Button", "Open", True, ctrl_id=1), WindowInfo("Admin", "app.exe", "Win", True, is_elevated=True, hwnd=100, pid=1000)).decision == REFUSE
 
     # type_text into non-edit button -> REFUSE
     assert classify(GuiAction("type_text", 1, 1, text="hello"), ControlInfo("Button", "Save", True, ctrl_id=1), NOTEPAD_WIN).decision == REFUSE
     # type_text into Notepad edit -> LOG; into unknown app edit -> ASK
     assert classify(GuiAction("type_text", 1, 1, text="hello"), ControlInfo("Edit", "Text Editor", True, ctrl_id=1), NOTEPAD_WIN).decision == LOG
-    assert classify(GuiAction("type_text", 1, 1, text="hello"), ControlInfo("Edit", "Box", True, ctrl_id=1), WindowInfo("OtherApp", "other.exe", "Win", True)).decision == ASK
+    assert classify(GuiAction("type_text", 1, 1, text="hello"), ControlInfo("Edit", "Box", True, ctrl_id=1), WindowInfo("OtherApp", "other.exe", "Win", True, hwnd=100, pid=1000)).decision == ASK
 
     # Key allowlist
     for bad_key in ("win+r", "alt+f4", "ctrl+alt+delete", "alt+tab", "f5"):
@@ -169,7 +169,7 @@ def test_executor_ask_deny_auto_vs_mouse_right_click_verify_and_audit(tmp_path: 
     # auto mode uses TogglePattern (real=False) + verifies changed toggle state & window diff
     def _hook(kind, cid):
         if kind == "toggle":
-            be.windows.append(WindowInfo("Notepad", "notepad.exe", "Notepad", True))
+            be.windows.append(WindowInfo("Notepad", "notepad.exe", "Notepad", True, hwnd=100, pid=1000))
     be.on_action_hook = _hook
     r_tgl = ex.execute(GuiAction("toggle", snapshot_id=1, control_id=1))
     assert r_tgl.ok is True and r_tgl.used_real_input is False
