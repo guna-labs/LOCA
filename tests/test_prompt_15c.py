@@ -133,7 +133,7 @@ def test_declarations_updated_and_under_budget():
     est = QuotaGuard.estimate_tokens(SYSTEM_INSTRUCTION, decls, "open personalization settings")
     assert est <= 5500
     by_name = {d["function"]["name"]: d["function"]["description"] for d in decls}
-    assert "never for opening settings pages" in by_name["run_action"].lower()
+    assert "opening settings pages" in by_name["run_action"].lower()
     for slug in ("display", "nightlight", "bluetooth", "sound", "personalization", "windowsupdate"):
         assert slug in by_name["open_settings_page"]
 

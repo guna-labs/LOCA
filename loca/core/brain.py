@@ -300,8 +300,8 @@ class Brain:
                 "function": {
                     "name": "run_action",
                     "description": (
-                        "Use only when no other tool can do it; never for opening settings pages, apps, folders or URIs. "
-                        "Write a short Windows PowerShell script. Prefer read-only scripts."
+                        "Use only when no other tool fits; never for reading Settings toggles from registry or opening settings pages, apps, folders or URIs. "
+                        "Write a short Windows PowerShell script."
                     ),
                     "parameters": {
                         "type": "object",

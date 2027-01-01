@@ -161,12 +161,19 @@ _BROWSER_MAIL_CHAT_TITLE_HINTS = (
 )
 
 
+class GuiBackendError(RuntimeError):
+    """Raised when a UI Automation or input primitive fails (never exposes raw COM errors)."""
+
+
 @dataclass(frozen=True)
 class WindowInfo:
     title: str
     process_name: str
     window_class: str
     title_visible: bool = True
+    is_elevated: bool = False
+    is_secure_desktop: bool = False
+    is_blocked: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,6 +185,8 @@ class ControlInfo:
     checked: bool | None = None
     selected: bool | None = None
     ctrl_id: int | None = None
+    is_password: bool = False
+    rect: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,7 @@ class ReadWindowResult:
     truncated_by_chars: bool = False
     formatted_text: str = ""
     error: str | None = None
+    snapshot_id: int = 0
 
 
 def _strip_exe(name: str) -> str:
@@ -726,6 +736,19 @@ class GuiBackend:
                 truncated_by_chars = True
                 partial = True
 
+            self.current_snapshot_id = getattr(self, "current_snapshot_id", 0) + 1
+            snap_id = self.current_snapshot_id
+            win_info_obj = WindowInfo(
+                title=win_title,
+                process_name=proc_name,
+                window_class=cls_name,
+                title_visible=True,
+                is_elevated=bool(target_elevated),
+                is_secure_desktop=False,
+                is_blocked=False,
+            )
+            self._snapshots = {snap_id: (win_info_obj, {c.ctrl_id: (c, None) for c in selected_ctrls if c.ctrl_id is not None})}
+
             return ReadWindowResult(
                 ok=True,
                 window_title=win_title,
@@ -738,6 +761,378 @@ class GuiBackend:
                 partial=partial,
                 truncated_by_chars=truncated_by_chars,
                 formatted_text=formatted_text,
+                snapshot_id=snap_id,
             )
 
         return self._run_in_uia_context(_do)
+
+    # ------------------------------------------------------------------
+    # Prompt 16A: Snapshot lookup, Esc detection, and action primitives
+    # ------------------------------------------------------------------
+
+    def get_snapshot_control(self, snapshot_id: int, control_id: int) -> tuple[ControlInfo | None, WindowInfo | None]:
+        snaps = getattr(self, "_snapshots", {})
+        snap = snaps.get(snapshot_id)
+        if snap is None:
+            return None, None
+        win_info, ctrl_map = snap
+        pair = ctrl_map.get(control_id)
+        if pair is None:
+            return None, win_info
+        return pair[0], win_info
+
+    def get_snapshot_window(self, snapshot_id: int) -> WindowInfo | None:
+        snaps = getattr(self, "_snapshots", {})
+        snap = snaps.get(snapshot_id)
+        return snap[0] if snap is not None else None
+
+    def is_esc_pressed(self) -> bool:
+        """Checks Win32 GetAsyncKeyState(VK_ESCAPE) for both pressed (0x8000) and since-last-call (0x0001) bits."""
+        try:
+            state = ctypes.windll.user32.GetAsyncKeyState(0x1B)
+            return bool(state & 0x8001)
+        except Exception:
+            return False
+
+    def _get_uia_node_for_control(self, control_id: int | None) -> tuple[ControlInfo | None, Any]:
+        snap_id = getattr(self, "current_snapshot_id", 0)
+        snaps = getattr(self, "_snapshots", {})
+        snap = snaps.get(snap_id)
+        if snap is None or control_id is None:
+            return None, None
+        pair = snap[1].get(control_id)
+        if pair is None:
+            return None, None
+        return pair[0], pair[1]
+
+    @staticmethod
+    def _control_center(ctrl: Any, node: Any = None) -> tuple[int, int]:
+        rect = getattr(ctrl, "rect", None) if ctrl is not None else None
+        if rect is None and node is not None:
+            try:
+                br = node.BoundingRectangle
+                rect = (int(br.left), int(br.top), int(br.right), int(br.bottom))
+            except Exception as e:
+                raise GuiBackendError(f"Could not read control rectangle: {type(e).__name__}") from None
+        if rect is None or len(rect) != 4:
+            raise GuiBackendError("Control has no bounding rectangle.")
+        left, top, right, bottom = rect
+        if right <= left or bottom <= top or right <= 0 or bottom <= 0:
+            raise GuiBackendError("Control bounding rectangle is empty or off-screen.")
+        return (left + right) // 2, (top + bottom) // 2
+
+    def read_control_state(self, control_id: int) -> dict[str, Any]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            return {"exists": False}
+        val_len = 0
+        if node is not None:
+            try:
+                vp = node.GetPattern(self._uia.PatternId.ValuePattern)
+                if vp is not None:
+                    v = vp.Value or ""
+                    val_len = len(v)
+            except Exception:
+                val_len = 0
+        return {
+            "exists": True,
+            "name": ctrl.name,
+            "toggle_state": ctrl.toggle_state,
+            "value_length": val_len,
+        }
+
+    def _run_pattern_or_raise(self, control_id: int | None, pattern_name: str, action_fn: Callable[[Any], None]) -> bool:
+        _ctrl, node = self._get_uia_node_for_control(control_id)
+        if node is None:
+            return False
+        try:
+            pid = getattr(self._uia.PatternId, pattern_name, None)
+            if pid is None:
+                return False
+            pat = node.GetPattern(pid)
+            if pat is None:
+                return False
+            action_fn(pat)
+            return True
+        except Exception as e:
+            raise GuiBackendError(f"UIA {pattern_name} failed: {type(e).__name__}") from None
+
+    def click_control(self, control_id: int | None, *, force_mouse: bool = False) -> tuple[bool, bool, str]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        if not force_mouse and self._run_pattern_or_raise(control_id, "InvokePattern", lambda p: p.Invoke()):
+            return True, False, f"Invoked '{ctrl.name}' via InvokePattern."
+        cx, cy = self._control_center(ctrl, node)
+        try:
+            self._uia.Click(cx, cy)
+            return True, True, f"Clicked '{ctrl.name}' at ({cx}, {cy})."
+        except Exception as e:
+            raise GuiBackendError(f"Mouse click failed: {type(e).__name__}") from None
+
+    def double_click_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        cx, cy = self._control_center(ctrl, node)
+        try:
+            if node is not None and hasattr(node, "DoubleClick"):
+                node.DoubleClick()
+            else:
+                self._uia.Click(cx, cy)
+                self._uia.Click(cx, cy)
+            return True, True, f"Double-clicked '{ctrl.name}' at ({cx}, {cy})."
+        except Exception as e:
+            raise GuiBackendError(f"Mouse double-click failed: {type(e).__name__}") from None
+
+    def right_click_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        cx, cy = self._control_center(ctrl, node)
+        try:
+            self._uia.RightClick(cx, cy)
+            return True, True, f"Right-clicked '{ctrl.name}' at ({cx}, {cy})."
+        except Exception as e:
+            raise GuiBackendError(f"Mouse right-click failed: {type(e).__name__}") from None
+
+    def hover_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        cx, cy = self._control_center(ctrl, node)
+        try:
+            self._uia.MoveTo(cx, cy)
+            return True, True, f"Hovered over '{ctrl.name}' at ({cx}, {cy})."
+        except Exception as e:
+            raise GuiBackendError(f"Mouse hover failed: {type(e).__name__}") from None
+
+    def toggle_control(self, control_id: int | None, *, force_mouse: bool = False) -> tuple[bool, bool, str]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        if not force_mouse and self._run_pattern_or_raise(control_id, "TogglePattern", lambda p: p.Toggle()):
+            return True, False, f"Toggled '{ctrl.name}' via TogglePattern."
+        cx, cy = self._control_center(ctrl, node)
+        try:
+            self._uia.Click(cx, cy)
+            return True, True, f"Toggled '{ctrl.name}' via mouse click at ({cx}, {cy})."
+        except Exception as e:
+            raise GuiBackendError(f"Toggle failed: {type(e).__name__}") from None
+
+    def set_value_control(self, control_id: int | None, text: str) -> tuple[bool, bool, str]:
+        ctrl, _node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        if self._run_pattern_or_raise(control_id, "ValuePattern", lambda p: p.SetValue(str(text))):
+            return True, False, f"Set value on '{ctrl.name}' (length {len(text)})."
+        raise GuiBackendError(f"Control '{ctrl.name}' does not support ValuePattern.SetValue.")
+
+    def type_text_control(self, control_id: int | None, text: str, *, stop_flag: Any = None) -> tuple[bool, bool, str]:
+        ctrl, node = self._get_uia_node_for_control(control_id)
+        if ctrl is None:
+            raise GuiBackendError(f"Control id={control_id} not found.")
+        cx, cy = self._control_center(ctrl, node)
+        try:
+            self._uia.Click(cx, cy)
+            for ch in str(text):
+                if (stop_flag is not None and stop_flag.is_set()) or self.is_esc_pressed():
+                    return False, True, "Typing stopped by user."
+                self._uia.SendKeys(ch, interval=0.01)
+            return True, True, f"Typed {len(text)} characters into '{ctrl.name}'."
+        except Exception as e:
+            raise GuiBackendError(f"Typing failed: {type(e).__name__}") from None
+
+    def press_key(self, key: str) -> tuple[bool, bool, str]:
+        key_map = {
+            "enter": "{Enter}",
+            "esc": "{Esc}",
+            "tab": "{Tab}",
+            "shift+tab": "+{Tab}",
+            "up": "{Up}",
+            "down": "{Down}",
+            "left": "{Left}",
+            "right": "{Right}",
+            "home": "{Home}",
+            "end": "{End}",
+            "pageup": "{PageUp}",
+            "pagedown": "{PageDown}",
+            "space": " ",
+            "shift+f10": "+{F10}",
+            "ctrl+a": "^a",
+            "ctrl+c": "^c",
+            "ctrl+v": "^v",
+        }
+        token = key_map.get(str(key or "").strip().lower())
+        if token is None:
+            raise GuiBackendError(f"Unsupported key '{key}'.")
+        try:
+            self._uia.SendKeys(token)
+            return True, True, f"Pressed key '{key}'."
+        except Exception as e:
+            raise GuiBackendError(f"Key press failed: {type(e).__name__}") from None
+
+    def scroll(self, amount: int, *, control_id: int | None = None) -> tuple[bool, bool, str]:
+        try:
+            if control_id is not None:
+                ctrl, node = self._get_uia_node_for_control(control_id)
+                if ctrl is not None:
+                    cx, cy = self._control_center(ctrl, node)
+                    self._uia.MoveTo(cx, cy)
+            steps = max(1, min(10, abs(int(amount or 3))))
+            if int(amount or 3) >= 0:
+                self._uia.WheelDown(wheelTimes=steps)
+            else:
+                self._uia.WheelUp(wheelTimes=steps)
+            return True, True, f"Scrolled {'down' if amount >= 0 else 'up'} {steps} steps."
+        except Exception as e:
+            raise GuiBackendError(f"Scroll failed: {type(e).__name__}") from None
+
+
+class FakeGuiBackend:
+    """In-memory fake backend for Prompt 16A tests (zero desktop/COM/mouse/keyboard access)."""
+
+    def __init__(
+        self,
+        windows: Sequence[WindowInfo] = (),
+        controls: Sequence[ControlInfo] = (),
+        *,
+        active_window: WindowInfo | None = None,
+        has_invoke: bool = True,
+        has_toggle: bool = True,
+        has_value: bool = True,
+        esc_pressed: bool = False,
+    ):
+        self.windows = list(windows)
+        self.active_window = active_window or (self.windows[0] if self.windows else WindowInfo("Settings", "SystemSettings.exe", "ApplicationFrameWindow", True))
+        self.controls: dict[int, ControlInfo] = {}
+        self.values: dict[int, str] = {}
+        self.has_invoke = has_invoke
+        self.has_toggle = has_toggle
+        self.has_value = has_value
+        self.esc_pressed = esc_pressed
+        self.current_snapshot_id = 1
+        self.actions_log: list[dict[str, Any]] = []
+        self.on_action_hook: Callable[[str, int | None], None] | None = None
+        for idx, c in enumerate(controls, start=1):
+            cid = c.ctrl_id if c.ctrl_id is not None else idx
+            self.controls[cid] = ControlInfo(
+                control_type=c.control_type,
+                name=c.name,
+                enabled=c.enabled,
+                toggle_state=c.toggle_state,
+                checked=c.checked,
+                selected=c.selected,
+                ctrl_id=cid,
+                is_password=c.is_password,
+                rect=c.rect if c.rect is not None else (100, 100, 220, 140),
+            )
+            self.values[cid] = ""
+
+    def list_windows(self) -> list[WindowInfo]:
+        return list(self.windows)
+
+    def read_window(self, title_contains: str, goal: str = "") -> ReadWindowResult:
+        self.current_snapshot_id += 1
+        return ReadWindowResult(
+            ok=True,
+            window_title=self.active_window.title,
+            process_name=self.active_window.process_name,
+            window_class=self.active_window.window_class,
+            controls=tuple(self.controls.values()),
+            snapshot_id=self.current_snapshot_id,
+        )
+
+    def get_snapshot_control(self, snapshot_id: int, control_id: int) -> tuple[ControlInfo | None, WindowInfo | None]:
+        if snapshot_id != self.current_snapshot_id:
+            return None, None
+        return self.controls.get(control_id), self.active_window
+
+    def get_snapshot_window(self, snapshot_id: int) -> WindowInfo | None:
+        return self.active_window if snapshot_id == self.current_snapshot_id else None
+
+    def is_esc_pressed(self) -> bool:
+        return bool(self.esc_pressed)
+
+    def read_control_state(self, control_id: int) -> dict[str, Any]:
+        ctrl = self.controls.get(control_id)
+        if ctrl is None:
+            return {"exists": False}
+        return {
+            "exists": True,
+            "name": ctrl.name,
+            "toggle_state": ctrl.toggle_state,
+            "value_length": len(self.values.get(control_id, "")),
+        }
+
+    def _run_hook(self, kind: str, cid: int | None) -> None:
+        if self.on_action_hook is not None:
+            self.on_action_hook(kind, cid)
+
+    def click_control(self, control_id: int | None, *, force_mouse: bool = False) -> tuple[bool, bool, str]:
+        ctrl = self.controls[control_id]  # type: ignore[index]
+        used_real = bool(force_mouse or not self.has_invoke)
+        self.actions_log.append({"kind": "click", "id": control_id, "real": used_real})
+        self._run_hook("click", control_id)
+        return True, used_real, f"Clicked '{ctrl.name}'."
+
+    def double_click_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        ctrl = self.controls[control_id]  # type: ignore[index]
+        self.actions_log.append({"kind": "double_click", "id": control_id, "real": True})
+        self._run_hook("double_click", control_id)
+        return True, True, f"Double-clicked '{ctrl.name}'."
+
+    def right_click_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        ctrl = self.controls[control_id]  # type: ignore[index]
+        self.actions_log.append({"kind": "right_click", "id": control_id, "real": True})
+        self._run_hook("right_click", control_id)
+        return True, True, f"Right-clicked '{ctrl.name}'."
+
+    def hover_control(self, control_id: int | None) -> tuple[bool, bool, str]:
+        ctrl = self.controls[control_id]  # type: ignore[index]
+        self.actions_log.append({"kind": "hover", "id": control_id, "real": True})
+        self._run_hook("hover", control_id)
+        return True, True, f"Hovered '{ctrl.name}'."
+
+    def toggle_control(self, control_id: int | None, *, force_mouse: bool = False) -> tuple[bool, bool, str]:
+        ctrl = self.controls[control_id]  # type: ignore[index]
+        used_real = bool(force_mouse or not self.has_toggle)
+        new_state = "ON" if str(ctrl.toggle_state).upper() != "ON" else "OFF"
+        self.controls[control_id] = ControlInfo(  # type: ignore[index]
+            control_type=ctrl.control_type,
+            name=ctrl.name,
+            enabled=ctrl.enabled,
+            toggle_state=new_state,
+            checked=ctrl.checked,
+            selected=ctrl.selected,
+            ctrl_id=ctrl.ctrl_id,
+            is_password=ctrl.is_password,
+            rect=ctrl.rect,
+        )
+        self.actions_log.append({"kind": "toggle", "id": control_id, "real": used_real, "after": new_state})
+        self._run_hook("toggle", control_id)
+        return True, used_real, f"Toggled '{ctrl.name}' to {new_state}."
+
+    def set_value_control(self, control_id: int | None, text: str) -> tuple[bool, bool, str]:
+        if not self.has_value:
+            raise GuiBackendError("ValuePattern unavailable.")
+        self.values[control_id] = str(text)  # type: ignore[index]
+        self.actions_log.append({"kind": "set_value", "id": control_id, "real": False, "len": len(text)})
+        self._run_hook("set_value", control_id)
+        return True, False, f"Set value length {len(text)}."
+
+    def type_text_control(self, control_id: int | None, text: str, *, stop_flag: Any = None) -> tuple[bool, bool, str]:
+        self.values[control_id] = self.values.get(control_id, "") + str(text)  # type: ignore[index]
+        self.actions_log.append({"kind": "type_text", "id": control_id, "real": True, "len": len(text)})
+        self._run_hook("type_text", control_id)
+        return True, True, f"Typed length {len(text)}."
+
+    def press_key(self, key: str) -> tuple[bool, bool, str]:
+        self.actions_log.append({"kind": "press_key", "key": key, "real": True})
+        self._run_hook("press_key", None)
+        return True, True, f"Pressed '{key}'."
+
+    def scroll(self, amount: int, *, control_id: int | None = None) -> tuple[bool, bool, str]:
+        self.actions_log.append({"kind": "scroll", "id": control_id, "amount": amount, "real": True})
+        self._run_hook("scroll", control_id)
+        return True, True, f"Scrolled {amount}."

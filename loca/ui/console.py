@@ -586,6 +586,13 @@ class Console:
             )
             return False
 
+        if trimmed.lower() == "revoke gui consent":
+            revoked = self._get_consent_store().revoke_gui_consent()
+            self.output_fn(
+                "GUI actions consent revoked." if revoked else "No GUI actions consent was recorded."
+            )
+            return False
+
         if trimmed.lower() == "forget" or trimmed.lower().startswith("forget "):
             self._handle_forget_command(trimmed)
             return False

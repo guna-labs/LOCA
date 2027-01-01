@@ -181,6 +181,8 @@ class BrainConfig:
     screen_title_apps: tuple[str, ...] = DEFAULT_SCREEN_TITLE_APPS
     screen_blocked_apps: tuple[str, ...] = DEFAULT_SCREEN_BLOCKED_APPS
     screen_blocked_warning: str | None = None
+    gui_actions_enabled: bool = False
+    gui_input_mode: str = "auto"
     tool_shortlist_enabled: bool = True
     tool_shortlist_size: int = 8
 
@@ -473,6 +475,8 @@ def load_config(
         "screen_control_enabled",
         "screen_title_apps",
         "screen_blocked_apps",
+        "gui_actions_enabled",
+        "gui_input_mode",
         "tool_shortlist_enabled",
         "tool_shortlist_size",
     }
@@ -612,6 +616,15 @@ def load_config(
         screen_blocked_apps = tuple(merged_blocked)
 
     providers_table = brain_data.get("providers", {})
+    gui_actions_enabled = brain_data.get("gui_actions_enabled", False)
+    _validate_type(gui_actions_enabled, bool, "brain.gui_actions_enabled", toml_file)
+
+    gui_input_mode = brain_data.get("gui_input_mode", "auto")
+    _validate_type(gui_input_mode, str, "brain.gui_input_mode", toml_file)
+    if gui_input_mode not in ("auto", "mouse"):
+        raise ConfigError(
+            f"Invalid gui_input_mode in {toml_file}: '{gui_input_mode}'. Must be 'auto' or 'mouse'."
+        )
     if not isinstance(providers_table, dict):
         raise ConfigError(f"Type error in {toml_file}: section 'brain.providers' must be a table.")
 
@@ -790,6 +803,8 @@ def load_config(
             screen_title_apps=screen_title_apps,
             screen_blocked_apps=screen_blocked_apps,
             screen_blocked_warning=screen_blocked_warning,
+            gui_actions_enabled=gui_actions_enabled,
+            gui_input_mode=gui_input_mode,
             tool_shortlist_enabled=tool_shortlist_enabled,
             tool_shortlist_size=tool_shortlist_size,
         ),

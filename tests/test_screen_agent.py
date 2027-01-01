@@ -381,6 +381,8 @@ def test_declarations_budget_registry_count_and_security_scans():
             assert "uiautomation" not in imported, f"uiautomation leaked into {py_file}"
 
         for api_name in forbidden_apis:
+            if api_name == "SendKeys" and py_file.name == "gui_backend.py":
+                continue  # Allowed exclusively in gui_backend.py as of Prompt 16A
             assert api_name not in src, f"Forbidden screen API {api_name!r} found in {py_file}"
 
 

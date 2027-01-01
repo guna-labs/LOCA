@@ -663,7 +663,7 @@ class ScreenAgent(Agent):
             ToolSpec(
                 name="use_screen",
                 description=(
-                    "Reads visible window titles and UI control states on screen (read-only; cannot click or type) to answer a question."
+                    "Use for questions about the current state of a Windows setting or toggle (e.g. night light, bluetooth) or visible screen text."
                 ),
                 level=Level.CONTROLLED,
                 handler=self.use_screen,

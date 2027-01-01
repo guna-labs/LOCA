@@ -11,12 +11,20 @@ from pathlib import Path
 from typing import Any
 
 SCREEN_CONSENT_VERSION = 1
+GUI_CONSENT_VERSION = 1
 CLOUD_NOTICE_VERSION = 1
 
 SCREEN_CONSENT_TEXT = (
     "Screen reading consent required: LOCA will read control names and states of visible windows. "
     "Blocked apps are never read. Screen text may be sent to the cloud AI provider (Groq) when the brain answers. "
     "This is read-only (no clicks, typing, or screenshots). "
+    "Type yes to grant consent. Anything else cancels. Expires in 30 seconds."
+)
+
+GUI_CONSENT_TEXT = (
+    "GUI actions consent required: LOCA will control your mouse and keyboard to operate windows on your behalf; "
+    "it reads control names and states and may send them to the cloud AI (Groq); "
+    "risky actions ask for a typed yes; password fields and blocked apps are never touched; press Esc to stop. "
     "Type yes to grant consent. Anything else cancels. Expires in 30 seconds."
 )
 
@@ -84,6 +92,28 @@ class ConsentStore:
         if "screen" not in data:
             return False
         data.pop("screen", None)
+        self._write_atomic(data)
+        return True
+
+    def has_gui_consent(self, version: int = GUI_CONSENT_VERSION) -> bool:
+        entry = self._read_raw().get("gui_actions")
+        if not isinstance(entry, dict):
+            return False
+        return entry.get("version") == version and bool(entry.get("granted_at"))
+
+    def grant_gui_consent(self, version: int = GUI_CONSENT_VERSION) -> None:
+        data = self._read_raw()
+        data["gui_actions"] = {
+            "version": version,
+            "granted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._write_atomic(data)
+
+    def revoke_gui_consent(self) -> bool:
+        data = self._read_raw()
+        if "gui_actions" not in data:
+            return False
+        data.pop("gui_actions", None)
         self._write_atomic(data)
         return True
 

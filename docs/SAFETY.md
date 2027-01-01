@@ -281,3 +281,8 @@ Every operational tool available in LOCA must be explicitly assigned one of four
 
 > [!NOTE]
 > Tool safety levels are immutable upon registration (`ToolSpec` is a frozen dataclass). LOCA never self-elevates privileges (`needs_admin` is ignored in v1), and runtime elevation overrides do not exist.
+
+## Prompt 16A: GUI Action Foundation Controls & Limits
+- **Default OFF & Separate Consent:** `[brain].gui_actions_enabled` defaults to `false`; actions also require versioned `gui_actions` consent in `data/consent.json` (revocable anytime with `revoke gui consent`).
+- **Known Limits:** Elevated/UAC/secure-desktop windows cannot be inspected or operated; apps with missing or partial UIA trees may be unreadable or fail pattern execution; real mouse/keyboard input takes over the user's pointer and focus when no UIA pattern applies or `gui_input_mode = "mouse"` (press `Esc` to stop).
+- **Privacy Guarantee:** `data/gui_log.jsonl` logs timestamps, normalized control metadata, gate decisions, and `text_length` only — typed text is never written to the audit log.

@@ -2209,3 +2209,28 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+## Prompt 16A: GUI action primitives, per-action gate, audit log, consent, routing text (2027-01-01)
+
+### Created
+- loca/agents/gui_actions.py :: Added GuiAction, GuiActionResult, GuiActionExecutor with consent/stale/Esc checks, verification, window diff, and metadata-only JSONL audit log (never logs typed text)
+- loca/agents/gui_gate.py :: Added pure classification gate (REFUSE -> ASK -> ALLOW -> LOG), normalization, key allowlist, and exact ALLOW matching
+- tests/test_prompt_16a.py :: Added 24 tests covering 15-item folder menu gate matrix, normalization/safety rules, executor/stale/Esc/auto-vs-mouse/audit/verify, consent lifecycle, config, and use_screen shortlist
+
+### Modified
+- config/settings.example.toml :: Added gui_actions_enabled = false and gui_input_mode = "auto" under [brain]
+- docs/DESIGN.md :: Added Section 18 documenting GUI action foundation, gate order, exact ALLOW matching, and Esc stop
+- docs/PROGRESS.md :: Updated Status snapshot ID to 16A and added Prompt 16A Done row (64 tools / 60 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 16A controls, known limits (elevated windows, missing UIA, mouse takeover), and audit privacy guarantee
+- loca/__main__.py :: Added developer CLI commands --gui-demo and --gui-dump-menu routed strictly through GuiActionExecutor and gui_gate
+- loca/agents/gui_backend.py :: Added snapshot IDs, UIA pattern/mouse/keyboard/scroll primitives, Win32 Esc detection, read-back state, GuiBackendError, and FakeGuiBackend
+- loca/agents/screen_agent.py :: Updated use_screen declaration description to cover current state of Windows settings/toggles and visible screen text
+- loca/core/brain.py :: Updated run_action declaration description to exclude reading Settings toggles from registry and opening settings/apps/folders/URIs
+- loca/ui/console.py :: Added "revoke gui consent" command next to "revoke screen consent"
+- loca/utils/config.py :: Added gui_actions_enabled (bool, default false) and gui_input_mode ("auto" or "mouse") to BrainConfig and load_config()
+- loca/utils/consent.py :: Added versioned gui_actions consent (GUI_CONSENT_VERSION, GUI_CONSENT_TEXT, has/grant/revoke_gui_consent)
+- tests/test_prompt_15c.py :: Updated run_action description assertion to match Prompt 16A wording
+- tests/test_screen_agent.py :: Allowed SendKeys exclusively inside loca/agents/gui_backend.py
+
+### Deleted
+- none
