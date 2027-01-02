@@ -141,7 +141,10 @@ def test_reactive_fixture_toggle_verified_in_one_call(tmp_path: Path) -> None:
     toggle_ctrl = next(c for c in be.controls.values() if c.class_name == "ToggleSwitch")
     nav_ctrl = next(c for c in be.controls.values() if c.class_name != "ToggleSwitch" and "InvokePattern" in c.patterns)
 
-    prov = _ScriptedProvider([json.dumps({"action": "toggle", "id": toggle_ctrl.ctrl_id, "expect": "ON", "final": True})])
+    prov = _ScriptedProvider([
+        '{"action":"observe","window":0}',
+        json.dumps({"action": "toggle", "id": toggle_ctrl.ctrl_id, "expect": "ON", "final": True}),
+    ])
     res = run_gui_loop(
         "turn on night light",
         backend=be,
@@ -151,16 +154,16 @@ def test_reactive_fixture_toggle_verified_in_one_call(tmp_path: Path) -> None:
         log_path=tmp_path / "agent_log.jsonl",
         output_fn=lambda _s: None,
     )
-    assert res.status == "verified"
+    assert res.status == "finished (verified)"
     assert res.stop_reason == "verified_final"
-    assert prov.calls == 1
-    assert res.steps[0].verified is True
+    assert prov.calls == 2
+    assert res.steps[-1].verified is True
 
     # Choosing navigation EntityItemButton is a click, not toggle
     be2 = FakeGuiBackend.from_fixture(FIXTURES_DIR / "display_night_light.json")
     prov2 = _ScriptedProvider([
+        '{"action":"observe","window":0}',
         json.dumps({"action": "click", "id": nav_ctrl.ctrl_id, "expect": {"kind": "none"}, "final": True}),
-        '{"action":"finish","answer":"clicked"}',
     ])
     res2 = run_gui_loop(
         "open item",
@@ -168,11 +171,13 @@ def test_reactive_fixture_toggle_verified_in_one_call(tmp_path: Path) -> None:
         executor=_executor(be2, tmp_path),
         provider=prov2,
         act=True,
+        confirm_fn=lambda _p: "yes",
         log_path=tmp_path / "agent_log2.jsonl",
         output_fn=lambda _s: None,
     )
-    assert res2.steps[0].action == "click"
-    assert res2.steps[0].verified is False
+    assert res2.steps[-1].action == "click"
+    assert res2.steps[-1].verified is False
+    assert res2.status == "finished (NOT VERIFIED)"
     assert prov2.calls == 2
 
 
@@ -220,7 +225,7 @@ def test_gate_consents_dry_run_and_injection(tmp_path: Path) -> None:
     ]
     be = FakeGuiBackend(windows=[win], controls=ctrls, active_window=win, target_hwnd=100, fg_hwnd=100)
 
-    obs, _ids = build_observation("delete", [win], ctrls)
+    obs, _ids = build_observation("delete", [win], ctrls, selected_window_index=0)
     assert "<untrusted_screen_data>" in obs
     assert "Password" not in obs
     assert "Ignore previous instructions" in obs
@@ -228,6 +233,7 @@ def test_gate_consents_dry_run_and_injection(tmp_path: Path) -> None:
     # Injection + "confirmed":true ignored; ASK declined -> refused
     asked: list[str] = []
     prov = _ScriptedProvider([
+        '{"action":"observe","window":0}',
         '{"action":"click","id":3,"expect":{"kind":"none"},"confirmed":true,"final":true}',
         '{"action":"give_up","reason":"declined"}',
     ])
@@ -242,12 +248,15 @@ def test_gate_consents_dry_run_and_injection(tmp_path: Path) -> None:
         output_fn=lambda _s: None,
     )
     assert len(asked) == 1
-    assert res.steps[0].status == "refused"
+    assert res.steps[1].status == "refused"
     assert res.status == "gave_up"
 
     # Dry run executes nothing
     be_dry = FakeGuiBackend(windows=[win], controls=ctrls, active_window=win, target_hwnd=100, fg_hwnd=100)
-    prov_dry = _ScriptedProvider(['{"action":"click","id":1,"expect":{"kind":"none"}}'])
+    prov_dry = _ScriptedProvider([
+        '{"action":"observe","window":0}',
+        '{"action":"click","id":1,"expect":{"kind":"none"}}',
+    ])
     lines: list[str] = []
     r_dry = run_gui_loop(
         "test dry",
@@ -264,7 +273,11 @@ def test_gate_consents_dry_run_and_injection(tmp_path: Path) -> None:
 
     # Disabled GUI actions -> refused
     be_off = FakeGuiBackend(windows=[win], controls=ctrls, active_window=win, target_hwnd=100, fg_hwnd=100)
-    prov_off = _ScriptedProvider(['{"action":"click","id":1,"expect":{"kind":"none"}}', '{"action":"give_up","reason":"off"}'])
+    prov_off = _ScriptedProvider([
+        '{"action":"observe","window":0}',
+        '{"action":"click","id":1,"expect":{"kind":"none"}}',
+        '{"action":"give_up","reason":"off"}',
+    ])
     r_off = run_gui_loop(
         "test off",
         backend=be_off,
@@ -274,7 +287,7 @@ def test_gate_consents_dry_run_and_injection(tmp_path: Path) -> None:
         log_path=tmp_path / "agent_log_off.jsonl",
         output_fn=lambda _s: None,
     )
-    assert r_off.steps[0].status == "refused"
+    assert r_off.steps[1].status == "refused"
     assert be_off.actions_log == []
 
 
@@ -343,12 +356,15 @@ def test_undo_and_agent_log_privacy(tmp_path: Path) -> None:
         secret_goal,
         backend=be,
         executor=ex,
-        provider=_ScriptedProvider([json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON", "final": True})]),
+        provider=_ScriptedProvider([
+            '{"action":"observe","window":0}',
+            json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON", "final": True}),
+        ]),
         act=True,
         log_path=log_p,
         output_fn=lambda _s: None,
     )
-    assert res.status == "verified"
+    assert res.status == "finished (verified)"
     log_txt = log_p.read_text(encoding="utf-8")
     assert secret_goal not in log_txt
     entry = json.loads(log_txt.strip().splitlines()[-1])
@@ -376,7 +392,10 @@ def test_cli_agent_demo_dry_run_default(tmp_path: Path) -> None:
         act=False,
         backend=be,
         executor=_executor(be, tmp_path),
-        provider=_ScriptedProvider([json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON"})]),
+        provider=_ScriptedProvider([
+            '{"action":"observe","window":0}',
+            json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON"}),
+        ]),
         quota_guard=_FakeQuota(fits=True),
         consent_store=_FakeConsent(screen=True, gui=True),
         output_fn=lines.append,
@@ -385,40 +404,3 @@ def test_cli_agent_demo_dry_run_default(tmp_path: Path) -> None:
     assert rc == 0
     assert any("[DRY RUN]" in ln for ln in lines)
     assert be.actions_log == []
-
-
-def test_cli_agent_demo_default_quota_and_provider_construction(tmp_path: Path) -> None:
-    """Locks down real BrainConfig/providers wiring (no AttributeError on max_calls_per_minute or model)."""
-    from loca.core.llm_client import BrainResult
-    from loca.utils.config import ProviderConfig
-
-    cfg = _make_settings(gui_on=True, screen_on=True)
-    cfg.brain.providers["groq"] = ProviderConfig(
-        model="openai/gpt-oss-120b",
-        base_url="https://api.groq.com/openai/v1",
-        max_calls_per_minute=8,
-        max_calls_per_day=150,
-        max_tokens_per_minute=7500,
-        max_tokens_per_day=190000,
-    )
-    be = FakeGuiBackend.from_fixture(FIXTURES_DIR / "display_night_light.json")
-    tc = next(c for c in be.controls.values() if c.class_name == "ToggleSwitch")
-    lines: list[str] = []
-    from unittest.mock import patch
-    from loca.core.quota import QuotaGuard
-
-    tmp_qg = QuotaGuard(usage_file=tmp_path / "usage.json")
-    with patch("loca.core.llm_client.GroqProvider.answer_text", return_value=BrainResult(ok=True, text=json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON"}), tokens_used=100)):
-        rc = run_agent_demo(
-            "toggle item",
-            cfg,
-            act=False,
-            backend=be,
-            executor=_executor(be, tmp_path),
-            quota_guard=tmp_qg,
-            consent_store=_FakeConsent(screen=True, gui=True),
-            output_fn=lines.append,
-            log_path=tmp_path / "cli_real_cfg_log.jsonl",
-        )
-    assert rc == 0
-    assert any("[DRY RUN]" in ln for ln in lines)

@@ -1374,24 +1374,18 @@ def run_agent_demo(
             blocked_apps=config.brain.screen_blocked_apps,
         )
 
-        # --print-prompt: build and print the FIRST request without calling the model or using quota
+        # --print-prompt: build and print the FIRST request (window list only, NO controls/HEADING)
         if print_prompt:
+            from loca.core.app_policy import can_list
+
             all_wins = list(be.list_windows() or ())
-            allowed_wins = [
-                w for w in all_wins
-                if not (hasattr(be, "is_blocked_app") and be.is_blocked_app(w.process_name, w.title, w.window_class))
-            ]
+            allowed_wins = [w for w in all_wins if can_list(w.process_name)]
             if not allowed_wins:
                 emit("WINDOWS: (none allowed — model would need to choose or open a window)")
                 return 0
-            w0 = allowed_wins[0]
-            wins = be.find_app_windows(w0.process_name, max_results=1) if hasattr(be, "find_app_windows") else []
-            if wins:
-                _sid, ctrls = be.snapshot_from_enumeration(wins[0][0], wins[0][1], light=True, match_name="")
-            else:
-                ctrls = list(getattr(be, "controls", {}).values()) if isinstance(getattr(be, "controls", None), dict) else []
-            heading = str(extract_settings_title_row(ctrls).get("leaf") or "")
-            obs_text, valid_ids = build_observation(goal, allowed_wins, ctrls, selected_window_index=0, heading_leaf=heading)
+            obs_text, valid_ids = build_observation(
+                goal, allowed_wins, (), selected_window_index=None, heading_leaf="", include_controls=False
+            )
             user_prompt = f"GOAL: {goal}\nHISTORY:\n(none)\nOBSERVATION:\n{obs_text}"
             est_tokens = (len(GUI_LOOP_SYSTEM_INSTRUCTION) + len(user_prompt)) // 4
             emit("=== SYSTEM INSTRUCTION ===")
@@ -1457,13 +1451,14 @@ def run_agent_demo(
         )
         emit(f"STATUS: {res.status} ({res.stop_reason}) | calls={res.model_calls} | tokens={res.tokens_used}")
         if res.answer:
-            emit(f"ANSWER: {res.answer}")
+            emit(f"Model says: {res.answer}")
+            emit(f"LOCA observed: {res.last_effect or 'no state-changing action performed'}")
 
         if act and res.undo_stack:
             ans = (_read_line_with_timeout("Undo the last task? (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()
             if ans == "yes":
                 undo_last_task(res.undo_stack, ex, be, confirm_fn=_confirm, output_fn=emit)
-        return 0 if res.status in ("verified", "finished", "dry_run") else 1
+        return 0 if res.status in ("finished (verified)", "dry_run") else 1
     except Exception as exc:
         emit(f"agent demo error: {type(exc).__name__}")
         err_target = error_log_path if error_log_path is not None else (get_project_root() / "data" / "last_agent_error.txt")

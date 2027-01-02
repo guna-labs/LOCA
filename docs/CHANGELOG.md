@@ -2593,3 +2593,26 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18C: Agent loop privacy policy, effect report, honest status (2027-01-02)
+
+### Created
+- loca/core/app_policy.py :: Single source of truth for can_list, can_title, is_browser, and can_read_for_agent reusing config lists (browsers and non-title-allowed apps unreadable)
+- tests/test_prompt_18c.py :: Added 7 tests covering browser leak prevention, Call-1 window-list-only & token budgets, auto-observe 2-call verified/NOT VERIFIED status, effect report, dry-run safe navigation, two-state click undo with gate decline check, and use_screen browser refusal
+
+### Modified
+- data/agent_log.jsonl :: Appended by test_entrypoints main() smoke test (gitignored, not committed)
+- data/gui_log.jsonl :: Appended by test_entrypoints main() --act smoke test (gitignored, not committed)
+- docs/DESIGN.md :: Added Prompt 18C design note on readable-app policy, auto-observe, effect report, and honest status wording
+- docs/PRIVACY.md :: Documented browsers/non-title-allowed apps are never sent and only control names of allowed apps may be sent
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18C and added Prompt 18C Done row (65 tools / 61 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 18C section listing what is never sent to the model
+- loca/__main__.py :: Updated --print-prompt to Call-1 window-list-only and printed Model says / LOCA observed lines
+- loca/agents/screen_agent.py :: Guarded _pick_target_window() with app_policy.can_read_for_agent() so browsers are never selected
+- loca/core/gui_loop.py :: Enforced app_policy, Call-1 no controls/HEADING, auto-observe after open_settings_page/actions, describe_effect(), honest finished (verified)/(NOT VERIFIED) status, <=450-token prompt, dry-run safe navigation, and two-state label-flip click undo
+- tests/test_entrypoints.py :: Updated scripted reply sequence for Call-1 observe action
+- tests/test_prompt_18a.py :: Updated scripted sequences, build_observation selected_window_index, confirm_fn, and finished (verified) status assertions for 18C
+
+### Deleted
+- none

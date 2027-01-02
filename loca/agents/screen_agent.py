@@ -283,9 +283,17 @@ class ScreenAgent(Agent):
 
         Returns (window_or_none, reason_if_none).
         """
+        from loca.core.app_policy import can_read_for_agent
+
         readable = [
             w for w in windows
-            if getattr(w, "title_visible", True) and str(getattr(w, "title", "") or "").strip()
+            if getattr(w, "title_visible", True)
+            and str(getattr(w, "title", "") or "").strip()
+            and can_read_for_agent(
+                getattr(w, "process_name", ""),
+                getattr(w, "title", ""),
+                getattr(w, "window_class", ""),
+            )
         ]
         if not readable:
             return None, "No readable allowed window is open."

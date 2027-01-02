@@ -56,13 +56,19 @@ def test_agent_demo_dry_run_and_act_through_real_main_argparse(tmp_path: Path) -
     store.grant_gui_consent()
     be = FakeGuiBackend.from_fixture(FIXTURES_DIR / "display_night_light.json")
     tc = next(c for c in be.controls.values() if c.class_name == "ToggleSwitch")
-    reply_json = json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON", "final": True})
+    reply_seq = [
+        '{"action":"observe","window":0}',
+        json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON", "final": True}),
+    ]
 
     def _fake_build(settings, usage_file=None):
         qg = QuotaGuard(usage_file=tmp_path / "usage.json")
+        idx = {"i": 0}
         class _Prov:
             def answer_text(self, *_a, **_kw):
-                return BrainResult(ok=True, text=reply_json, tokens_used=110, prompt_tokens=90)
+                t = reply_seq[min(idx["i"], len(reply_seq) - 1)]
+                idx["i"] += 1
+                return BrainResult(ok=True, text=t, tokens_used=110, prompt_tokens=90)
         return _Prov(), qg
 
     with (

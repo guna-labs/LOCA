@@ -21,6 +21,7 @@ This document describes what LOCA sends to the cloud AI provider, when it sends 
 - `.env` or `GROQ_API_KEY` in any prompt body.
 - Your SQLite history (`data/loca.db`), logs (`logs/loca.log`), or `config/settings.toml`.
 - Screenshots, audio, keystrokes, or blocked-app window contents.
+- Browser tab titles, bookmarks, page text, or control names from browsers (`chrome.exe`, `msedge.exe`, `firefox.exe`, `brave.exe`, `opera.exe`, `vivaldi.exe`) or any app outside `screen_title_apps` (Settings, File Explorer, Notepad, Calculator). Only control names of those four allowed apps may be sent when screen reading / `--agent-demo` is enabled and consented.
 - File contents, unless a qualifying tool/read-only action explicitly returns text inside its result while `answer_from_results = true`.
 
 ## What Is Stored Locally
