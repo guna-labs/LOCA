@@ -2542,3 +2542,19 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17H: Settings verification TypeError fix, cheap confirming poll (2027-01-02)
+
+### Created
+- tests/test_prompt_17h.py :: Added 6 tests covering real-typed stub poll-2 fix, all 5 fixture sequences, backend signature/return-type contract, cheap confirming re-read + stale fallback, pruning read counts, and demo traceback / SECRET isolation
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 17H design note on is_window_handle_alive TypeError fix, real-typed stub, pruning, cheap confirming re-read, and dev traceback logging
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17H and added Prompt 17H Done row (65 tools / 61 declared unchanged)
+- loca/__main__.py :: Added error_log_path, ERROR TRACEBACK printing + data/last_verify_error.txt write, reads=<n> demo output, and preserved last_fixture on fast re-reads
+- loca/agents/gui_backend.py :: Fixed is_window_handle_alive() calling verify_window_identity(win_info) instead of (hwnd, pid); fixed current_snapshot_id attribute; added prune_top_ratio/read_counter to enumerate_controls(), and reread_title_row_elements() on GuiBackend and FakeGuiBackend
+- loca/agents/system_windows.py :: Added _format_safe_traceback(), error_callback, WARNING-level logging (no tool console/model leak), cheap confirming re-read via reread_title_row_elements() with full-poll fallback, and prune_top_ratio=0.35
+
+### Deleted
+- none

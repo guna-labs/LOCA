@@ -34,6 +34,16 @@ def _extract_win_rect(raw_node: Any, gui_backend: Any) -> tuple[int, int, int, i
     return None
 
 
+def _format_safe_traceback(exc: BaseException) -> str:
+    """Formats traceback as 'frame file:line function' lines (no local variables) plus exception type/message."""
+    import traceback as _tb
+
+    frames = _tb.extract_tb(exc.__traceback__)
+    lines = [f"frame {f.filename}:{f.lineno} {f.name}" for f in frames]
+    lines.append(f"{type(exc).__name__}: {exc}")
+    return "\n".join(lines)
+
+
 def verify_settings_page_heading(
     expected_title: str,
     *,
@@ -45,6 +55,7 @@ def verify_settings_page_heading(
     sleep_fn: Callable[[float], None] | None = None,
     mono_fn: Callable[[], float] | None = None,
     poll_callback: Callable[[dict[str, Any]], None] | None = None,
+    error_callback: Callable[[str], None] | None = None,
 ) -> tuple[str, str]:
     """Single shared Settings page verification used by BOTH open_settings_page and --settings-verify-demo.
 
@@ -63,7 +74,9 @@ def verify_settings_page_heading(
     try:
         has_consent = bool(consent_store is not None and consent_store.has_screen_consent())
     except Exception as exc:
-        logger.debug("Settings consent check failed", exc_info=True)
+        logger.warning("Settings consent check failed: %s: %s", type(exc).__name__, exc, exc_info=True)
+        if error_callback is not None:
+            error_callback(_format_safe_traceback(exc))
         return "unverified", f"error:{type(exc).__name__}"
     if not has_consent:
         return "unverified", "no_screen_consent"
@@ -88,6 +101,8 @@ def verify_settings_page_heading(
     last_poll_end_t = start_t
     last_leaf = ""
     last_leaf_norm = ""
+    accepted_ctrl_ids: list[int] = []
+    accepted_breadcrumb: list[str] = []
     consecutive_ok = 0
     accepted_ever = False
     leaf_flips = 0
@@ -153,13 +168,57 @@ def verify_settings_page_heading(
             else:
                 saw_window = True
                 w_info, raw_node = wins[0]
+                # Cheap confirming poll: re-read ONLY saved title-row elements first
+                if consecutive_ok == 1 and accepted_ctrl_ids and hasattr(gui_backend, "reread_title_row_elements"):
+                    t_rr0 = _time.perf_counter()
+                    rr_ok, rr_names = gui_backend.reread_title_row_elements(accepted_ctrl_ids)
+                    rr_ms = (_time.perf_counter() - t_rr0) * 1000.0
+                    rr_reads = int(getattr(gui_backend, "last_read_count", 0) or 0)
+                    if rr_ok and rr_names == accepted_breadcrumb and rr_names:
+                        consecutive_ok = 2
+                        if poll_callback is not None:
+                            poll_callback({
+                                "poll": poll_idx,
+                                "elapsed_ms": elapsed_ms,
+                                "gap_ms": gap_ms,
+                                "find_ms": find_ms,
+                                "cached": used_cache,
+                                "enum_ms": 0.0,
+                                "read_ms": rr_ms,
+                                "reads": rr_reads,
+                                "reread": True,
+                                "window": True,
+                                "state": "ready",
+                                "proc": str(getattr(w_info, "process_name", "")),
+                                "hwnd": int(getattr(w_info, "hwnd", 0) or 0),
+                                "nodes": len(rr_names),
+                                "median_height": 0.0,
+                                "threshold": 0.0,
+                                "large_texts": [],
+                                "band": [],
+                                "breadcrumb": list(rr_names),
+                                "leaf": rr_names[-1],
+                                "accepted": True,
+                                "why": "accepted (confirm 2/2, fast re-read)",
+                            })
+                        return "verified", rr_names[-1]
+                    # Element missing, stale, or renamed -> fall through to full poll
+                    accepted_ctrl_ids = []
+                    accepted_breadcrumb = []
+
                 t_r0 = _time.perf_counter()
                 try:
-                    _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
+                    _sid, ctrls = gui_backend.snapshot_from_enumeration(
+                        w_info, raw_node, light=True, match_name="", prune_top_ratio=0.35
+                    )
                 except TypeError:
-                    _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node)
+                    try:
+                        _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
+                    except TypeError:
+                        _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node)
                 read_ms = (_time.perf_counter() - t_r0) * 1000.0
                 enum_ms = float(getattr(gui_backend, "last_enum_ms", 0.0) or 0.0)
+                reads_cnt = int(getattr(gui_backend, "last_read_count", 0) or 0)
                 win_rect = _extract_win_rect(raw_node, gui_backend)
                 row_info = extract_settings_title_row(ctrls or (), window_rect=win_rect)
                 state = str(row_info["state"])
@@ -174,6 +233,8 @@ def verify_settings_page_heading(
                 if state == "loading" or not leaf:
                     why = "loading (no large text yet)"
                     consecutive_ok = 0
+                    accepted_ctrl_ids = []
+                    accepted_breadcrumb = []
                 else:
                     saw_title_row = True
                     if last_leaf_norm and leaf_norm != last_leaf_norm:
@@ -186,12 +247,16 @@ def verify_settings_page_heading(
                             why = f"accepted (confirm {consecutive_ok}/2)"
                         else:
                             consecutive_ok = 1
+                            accepted_ctrl_ids = [int(c.ctrl_id) for c in band if c.ctrl_id is not None]
+                            accepted_breadcrumb = list(breadcrumb)
                             why = "accepted (confirm 1/2)"
                             # Guarantee up to 3 more seconds for the confirming poll even if budget used up
                             if deadline < clock() + 3.0:
                                 deadline = clock() + 3.0
                     else:
                         consecutive_ok = 0
+                        accepted_ctrl_ids = []
+                        accepted_breadcrumb = []
                         if any(_norm_page_text(anc) in accepted_norm for anc in breadcrumb[:-1]):
                             why = "not accepted (ancestor breadcrumb only)"
                         else:
@@ -230,6 +295,8 @@ def verify_settings_page_heading(
                         "cached": used_cache,
                         "enum_ms": enum_ms,
                         "read_ms": read_ms,
+                        "reads": reads_cnt,
+                        "reread": False,
                         "window": True,
                         "state": state,
                         "proc": str(getattr(w_info, "process_name", "")),
@@ -248,7 +315,9 @@ def verify_settings_page_heading(
                 if consecutive_ok >= 2:
                     return "verified", leaf
         except Exception as exc:
-            logger.debug("Settings heading verification failed", exc_info=True)
+            logger.warning("Settings heading verification failed: %s: %s", type(exc).__name__, exc, exc_info=True)
+            if error_callback is not None:
+                error_callback(_format_safe_traceback(exc))
             return "unverified", f"error:{type(exc).__name__}"
 
         last_poll_end_t = clock()

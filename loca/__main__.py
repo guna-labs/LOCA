@@ -964,6 +964,7 @@ def run_settings_verify_demo(
     *,
     save_path: str | None = None,
     overwrite: bool = False,
+    error_log_path: Path | None = None,
     sys_win_agent: Any | None = None,
     backend: Any | None = None,
     consent_store: Any | None = None,
@@ -1055,9 +1056,11 @@ def run_settings_verify_demo(
         threshold = float(info.get("threshold", 0.0))
         accepted = bool(info.get("accepted", False))
         why = str(info.get("why") or "")
+        reads_cnt = int(info.get("reads", 0))
+        rr_tag = ", reread=yes" if info.get("reread") else ""
         emit(
             f"poll {p_num} ({el_ms:.0f}ms, gap={gap_ms:.0f}ms, find={find_s}, "
-            f"enum={enum_ms:.0f}ms, read={read_ms:.0f}ms): "
+            f"enum={enum_ms:.0f}ms, read={read_ms:.0f}ms, reads={reads_cnt}{rr_tag}): "
             f"window=yes proc={info.get('proc', '')} nodes={int(info.get('nodes', 0))} state={state}"
         )
         emit(f"  median_h={median_h:.1f} threshold={threshold:.1f}")
@@ -1071,7 +1074,7 @@ def run_settings_verify_demo(
         emit(f"  breadcrumb: {' > '.join(breadcrumb) if breadcrumb else '(empty)'}")
         emit(f"  leaf: {leaf!r}")
         emit(f"  decision: {'accepted' if accepted else 'not accepted'} ({why})")
-        if save_target is not None:
+        if save_target is not None and not info.get("reread"):
             seen_keys: set[tuple[str, tuple[int, ...]]] = set()
             saved: list[dict[str, Any]] = []
             for item in (*large_items, *band_items):
@@ -1094,6 +1097,17 @@ def run_settings_verify_demo(
                 })
             last_fixture = saved
 
+    def _on_error(tb_text: str) -> None:
+        emit("ERROR TRACEBACK:")
+        for ln in tb_text.splitlines():
+            emit(f"  {ln}")
+        err_target = error_log_path if error_log_path is not None else (get_project_root() / "data" / "last_verify_error.txt")
+        try:
+            err_target.parent.mkdir(parents=True, exist_ok=True)
+            err_target.write_text(tb_text + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
     accepted = accepted_leaf_names(resolved_page.title, resolved_page.synonyms, resolved_page.landing)
     shared_verify = verify_fn or verify_settings_page_heading
     status, seen = shared_verify(
@@ -1106,6 +1120,7 @@ def run_settings_verify_demo(
         sleep_fn=sleep_fn,
         mono_fn=mono_fn,
         poll_callback=_on_poll,
+        error_callback=_on_error,
     )
 
     if save_target is not None:

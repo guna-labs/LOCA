@@ -372,12 +372,18 @@ def enumerate_controls(
     max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
     uia_mod: Any = None,
     light: bool = False,
+    prune_top_ratio: float | None = None,
+    read_counter: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Single canonical BFS tree enumerator used by read_window, toggle demo, dump, and re-resolution.
 
     When light=True, collects only identifying metadata (name, type, class, AutomationId, rect, enabled)
     and performs ZERO pattern probes.
+    When prune_top_ratio is set (for example 0.35), skips descending into subtrees starting below
+    win_top + prune_top_ratio * win_height and reads Name/Rect only for Text controls after type check.
     """
+    rc = read_counter if read_counter is not None else {"reads": 0}
+    rc.setdefault("reads", 0)
     mod = uia_mod if uia_mod is not None else auto
     root_node = None
     if isinstance(window_hwnd_or_node, int):
@@ -397,16 +403,93 @@ def enumerate_controls(
 
     depth_cap = max(1, int(max_depth))
     node_cap = max(1, int(max_nodes))
+    win_top = 0
+    win_height = 0
+    cutoff_y: float | None = None
     items: list[dict[str, Any]] = []
     queue: deque[tuple[Any, int, int]] = deque([(root_node, 0, -1)])
     while queue and len(items) < node_cap:
         node, depth, p_idx = queue.popleft()
         idx = len(items)
+        rect_val: tuple[int, int, int, int] | None = None
+        if prune_top_ratio is not None:
+            # Type check first; read Name/Rect only for root or Text controls
+            try:
+                rc["reads"] += 1
+                raw_type = str(getattr(node, "ControlTypeName", "") or "")
+                norm_type = _normalize_control_type(raw_type)
+            except Exception:
+                norm_type = ""
+            is_text = norm_type.lower() == "text"
+            if depth == 0 or is_text:
+                try:
+                    rc["reads"] += 1
+                    r = getattr(node, "BoundingRectangle", None)
+                    if r is not None:
+                        left = int(getattr(r, "left", 0) or 0)
+                        top = int(getattr(r, "top", 0) or 0)
+                        right = int(getattr(r, "right", 0) or 0)
+                        bottom = int(getattr(r, "bottom", 0) or 0)
+                        if right > left and bottom > top:
+                            rect_val = (left, top, right, bottom)
+                except Exception:
+                    rect_val = None
+                if depth == 0 and rect_val is not None:
+                    win_top = rect_val[1]
+                    win_height = rect_val[3] - rect_val[1]
+                    cutoff_y = float(win_top) + float(prune_top_ratio) * float(win_height)
+            else:
+                try:
+                    rc["reads"] += 1
+                    r = getattr(node, "BoundingRectangle", None)
+                    if r is not None:
+                        left = int(getattr(r, "left", 0) or 0)
+                        top = int(getattr(r, "top", 0) or 0)
+                        right = int(getattr(r, "right", 0) or 0)
+                        bottom = int(getattr(r, "bottom", 0) or 0)
+                        if right > left and bottom > top:
+                            rect_val = (left, top, right, bottom)
+                except Exception:
+                    rect_val = None
+            # Prune subtrees starting below the top fraction of the window
+            if depth > 0 and cutoff_y is not None and rect_val is not None and float(rect_val[1]) > cutoff_y:
+                continue
+            raw_name = ""
+            if is_text:
+                try:
+                    rc["reads"] += 1
+                    raw_name = str(getattr(node, "Name", "") or "")
+                except Exception:
+                    raw_name = ""
+            entry: dict[str, Any] = {
+                "node": node,
+                "name": raw_name,
+                "depth": depth,
+                "parent_idx": p_idx,
+                "parent_name": items[p_idx]["name"] if 0 <= p_idx < len(items) else "",
+                "control_type": norm_type,
+                "class_name": "",
+                "automation_id": "",
+                "enabled": True,
+                "rect": rect_val,
+            }
+            items.append(entry)
+            if depth >= depth_cap:
+                continue
+            try:
+                children = node.GetChildren() or []
+            except Exception:
+                children = []
+            for ch in children:
+                queue.append((ch, depth + 1, idx))
+            continue
+
         try:
+            rc["reads"] += 1
             raw_name = str(getattr(node, "Name", "") or "")
         except Exception:
             raw_name = ""
-        entry: dict[str, Any] = {
+        entry = {
             "node": node,
             "name": raw_name,
             "depth": depth,
@@ -415,24 +498,28 @@ def enumerate_controls(
         }
         if light:
             try:
+                rc["reads"] += 1
                 raw_type = str(getattr(node, "ControlTypeName", "") or "")
                 entry["control_type"] = _normalize_control_type(raw_type)
             except Exception:
                 entry["control_type"] = ""
             try:
+                rc["reads"] += 1
                 entry["class_name"] = str(getattr(node, "ClassName", "") or "").strip()
             except Exception:
                 entry["class_name"] = ""
             try:
+                rc["reads"] += 1
                 entry["automation_id"] = str(getattr(node, "AutomationId", "") or "").strip()
             except Exception:
                 entry["automation_id"] = ""
             try:
+                rc["reads"] += 1
                 entry["enabled"] = bool(getattr(node, "IsEnabled", True))
             except Exception:
                 entry["enabled"] = True
-            rect_val: tuple[int, int, int, int] | None = None
             try:
+                rc["reads"] += 1
                 r = getattr(node, "BoundingRectangle", None)
                 if r is not None:
                     left = int(getattr(r, "left", 0) or 0)
@@ -2144,6 +2231,30 @@ class GuiBackend:
         txt, _diag = self.read_control_text_with_diag(control_id)
         return txt
 
+    def reread_title_row_elements(self, control_ids: Sequence[int]) -> tuple[bool, list[str]]:
+        """Cheaply re-reads only the Name property of saved title-row UIA elements.
+
+        Returns (True, current_names) if all elements still exist and respond, else (False, []).
+        """
+        raw_map = getattr(self, "_ctrl_raw_map", {}) or {}
+        if not control_ids:
+            return False, []
+        names: list[str] = []
+        reads = 0
+        for cid in control_ids:
+            node = raw_map.get(cid)
+            if node is None:
+                self.last_read_count = reads
+                return False, []
+            try:
+                reads += 1
+                names.append(str(getattr(node, "Name", "") or "").strip())
+            except Exception:
+                self.last_read_count = reads
+                return False, []
+        self.last_read_count = reads
+        return True, names
+
     def is_window_handle_alive(self, win_info: WindowInfo | None) -> bool:
         """Fast check that a cached WindowInfo HWND is still alive and belongs to the same PID."""
         if win_info is None:
@@ -2152,7 +2263,7 @@ class GuiBackend:
         pid = int(getattr(win_info, "pid", 0) or 0)
         if hwnd <= 0 or pid <= 0:
             return False
-        ok, _reason = self.verify_window_identity(hwnd, pid)
+        ok, _reason = self.verify_window_identity(win_info)
         return ok
 
     def find_app_windows(self, app_query: str, *, max_results: int = 3) -> list[tuple[WindowInfo, Any]]:
@@ -2197,6 +2308,7 @@ class GuiBackend:
         max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
         light: bool = True,
         match_name: str = "",
+        prune_top_ratio: float | None = None,
     ) -> tuple[int, list[ControlInfo]]:
         """Freshly enumerates raw_node via light enumerate_controls() and lazily probes ONLY matched controls."""
         import time as _time
@@ -2205,6 +2317,7 @@ class GuiBackend:
         match_norm = normalize_control_name(match_name) if match_name else ""
 
         def _do() -> tuple[int, list[ControlInfo]]:
+            rc: dict[str, int] = {"reads": 0}
             t_enum0 = _time.perf_counter()
             enum_items = enumerate_controls(
                 raw_node,
@@ -2212,9 +2325,38 @@ class GuiBackend:
                 max_nodes=max_nodes,
                 uia_mod=self._uia,
                 light=light,
+                prune_top_ratio=prune_top_ratio,
+                read_counter=rc,
             )
             self.last_enum_ms = (_time.perf_counter() - t_enum0) * 1000.0
             self.last_node_count = len(enum_items)
+            self.last_read_count = int(rc["reads"])
+            if enum_items and isinstance(enum_items[0].get("rect"), tuple):
+                self.last_window_rect = enum_items[0]["rect"]
+            if prune_top_ratio is not None and light:
+                controls_p: list[ControlInfo] = []
+                ctrl_map_p: dict[int, tuple[ControlInfo, Any]] = {}
+                for pos, item in enumerate(enum_items[1:]):
+                    cid = pos + 1
+                    ci = ControlInfo(
+                        control_type=str(item.get("control_type") or ""),
+                        name=str(item.get("name") or ""),
+                        enabled=bool(item.get("enabled", True)),
+                        ctrl_id=cid,
+                        rect=item.get("rect"),
+                        automation_id=str(item.get("automation_id") or ""),
+                        class_name=str(item.get("class_name") or ""),
+                    )
+                    controls_p.append(ci)
+                    ctrl_map_p[cid] = (ci, item["node"])
+                self.current_snapshot_id = int(getattr(self, "current_snapshot_id", 0)) + 1
+                self._snapshot_controls = ctrl_map_p
+                self._snapshot_window = win_info
+                self._ctrl_raw_map = {cid: raw for cid, (_ci, raw) in ctrl_map_p.items()}
+                self.last_probe_ms = 0.0
+                self.last_probe_controls = 0
+                self.last_probe_calls = 0
+                return self.current_snapshot_id, controls_p
 
             t_probe0 = _time.perf_counter()
             probe_controls = 0
@@ -2953,6 +3095,39 @@ class FakeGuiBackend:
     def list_windows(self) -> list[WindowInfo]:
         return list(self.windows)
 
+    def reread_title_row_elements(self, control_ids: Sequence[int]) -> tuple[bool, list[str]]:
+        if not control_ids:
+            self.last_read_count = 0
+            return False, []
+        if getattr(self, "stale_reread", False):
+            self.last_read_count = 1
+            return False, []
+        fseq = getattr(self, "_fixture_sequence", None)
+        if fseq:
+            sidx = int(getattr(self, "_fixture_seq_idx", 0))
+            cur_list = fseq[min(sidx, len(fseq) - 1)]
+            cur_map = {
+                (c.ctrl_id if c.ctrl_id is not None else i): c
+                for i, c in enumerate(cur_list, start=1)
+            }
+        else:
+            cur_map = self.controls
+        names: list[str] = []
+        reads = 0
+        for cid in control_ids:
+            c = cur_map.get(cid)
+            if c is None:
+                self.last_read_count = reads
+                return False, []
+            reads += 1
+            names.append(str(c.name or "").strip())
+        if fseq:
+            # Advance only if caller stays on this re-read; on mismatch the caller falls back to full poll
+            self._last_reread_names = names
+        self.last_read_count = reads
+        self.reread_calls = int(getattr(self, "reread_calls", 0)) + 1
+        return True, names
+
     def is_window_handle_alive(self, win_info: WindowInfo | None) -> bool:
         if win_info is None:
             return False
@@ -2989,6 +3164,7 @@ class FakeGuiBackend:
         max_nodes: int = DEFAULT_ENUMERATE_MAX_NODES,
         light: bool = True,
         match_name: str = "",
+        prune_top_ratio: float | None = None,
     ) -> tuple[int, list[ControlInfo]]:
         self.current_snapshot_id += 1
         self.active_window = win_info
@@ -3009,6 +3185,16 @@ class FakeGuiBackend:
             }
         self.enum_calls = int(getattr(self, "enum_calls", 0)) + 1
         self.last_node_count = len(self.controls)
+        if prune_top_ratio is not None:
+            # Count type+rect for all, Name only for Text controls
+            reads = 0
+            for c in self.controls.values():
+                reads += 2
+                if str(c.control_type or "").lower() == "text":
+                    reads += 1
+            self.last_read_count = reads
+        else:
+            self.last_read_count = len(self.controls) * 6
         self.last_enum_ms = 0.0
         self.last_probe_ms = 0.0
         self.last_probe_controls = 0
