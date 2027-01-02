@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 65
 - Declared count: 61
-- Current snapshot ID: 18D
-- Current phase: Prompt 18D (click reply repair, finish evidence, Explorer class policy, agent stats)
+- Current snapshot ID: 18E
+- Current phase: Prompt 18E (element identity, evidence tiers, safe undo, human verdicts)
 
 ## Prompt Roadmap
 
@@ -74,6 +74,7 @@
 | 18B | Agent demo config fix, entry-point smoke tests, --print-prompt | Done | 2027-01-02 | Extracted shared `build_provider_and_quota(settings)` in `loca/core/quota.py` used by both `build_app()` and `run_agent_demo()`, added `--print-prompt` (zero calls/quota/actions), added safe error handling (`data/last_agent_error.txt`), and added `tests/test_entrypoints.py` using real `config/settings.example.toml` through `main()` (`65` tools / `61` declared unchanged) |
 | 18C | Agent loop privacy policy, effect report, honest status | Done | 2027-01-02 | Added single-source `loca/core/app_policy.py` (browsers and non-title-allowed apps unreadable by agent loop and `use_screen`), Call 1 window-list-only, auto-observe after safe navigation/actions, LOCA-observed `effect:` report, honest `"finished (verified)"`/`"finished (NOT VERIFIED)"` status (`"Model says:"` + `"LOCA observed:"`), concise `<= 450`-token prompt, dry-run safe navigation, two-state click undo, and 7 tests (`65` tools / `61` declared unchanged) |
 | 18D | Click reply repair, finish evidence, Explorer class policy, agent stats | Done | 2027-01-02 | Added concrete JSON examples (`<= 520` tokens), shape-lenient parser + 2 repair attempts + key/type diagnostics, `finish` `evidence` verification, sequential step numbering, single finish print, `--verbose`, `CabinetWClass`-only Explorer policy (`GetClassNameW` fallback), `--agent-stats`, and 8 tests (`65` tools / `61` declared unchanged) |
+| 18E | Element identity, evidence tiers, safe undo, human verdicts | Done | 2027-01-02 | Added `RuntimeId`/fingerprint element identity (`gui_backend.py`), navigation & new-window detection (`WARNING: this action opened <proc>`), evidence tiers (`state`/`label`/`navigation`/`NOT VERIFIED`), `final`-as-request, grouped observations (`SWITCHES`/`BUTTONS`/`LINKS`/`OTHER`), identity-only safe undo + `Hyperlink` refusal, enriched ASK prompts, `schema_version=2` human verdicts + `--agent-stats` `FALSE-VERIFIED`/`MISSED`, and 6 tests (`65` tools / `61` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

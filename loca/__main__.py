@@ -1324,7 +1324,7 @@ def run_agent_stats(
     log_path: Path | None = None,
     output_fn: Callable[[str], None] | None = None,
 ) -> int:
-    """Read-only summary from data/agent_log.jsonl (never prints goal text)."""
+    """Read-only summary from data/agent_log.jsonl including schema_version 2 verdicts (never prints goal text)."""
     import json as _json
 
     emit = output_fn or print
@@ -1348,26 +1348,60 @@ def run_agent_stats(
         return 0
 
     by_reason: dict[str, int] = {}
+    tier_counts: dict[str, int] = {}
+    verdict_counts: dict[str, int] = {"yes": 0, "no": 0, "skip": 0}
     verified_cnt = 0
     not_verified_cnt = 0
-    total_calls = 0
-    total_tokens = 0
+    acted_cnt = 0
+    false_verified = 0
+    missed = 0
+    unlabelled = 0
+    v2_calls = 0
+    v2_tokens = 0
+    v2_count = 0
+
     for r in rows:
         sr = str(r.get("stop_reason") or "unknown")
         by_reason[sr] = by_reason.get(sr, 0) + 1
         st_str = str(r.get("status") or "")
+        tier_str = str(r.get("tier") or "")
         steps_list = list(r.get("steps") or ())
         is_ver = ("verified" in st_str and "NOT VERIFIED" not in st_str) or sr == "verified_final" or any(bool(s.get("verified")) for s in steps_list if s.get("kind") in ("toggle", "click", "finish"))
         if is_ver:
             verified_cnt += 1
         else:
             not_verified_cnt += 1
-        total_calls += int(r.get("model_calls", 0) or 0)
-        total_tokens += int(r.get("estimated_tokens", 0) or 0)
+        if r.get("acted"):
+            acted_cnt += 1
+        if r.get("schema_version") == 2:
+            v2_count += 1
+            v2_calls += int(r.get("model_calls", 0) or 0)
+            v2_tokens += int(r.get("estimated_tokens", 0) or 0)
+            t_key = tier_str or "none"
+            tier_counts[t_key] = tier_counts.get(t_key, 0) + 1
+            vd = str(r.get("verdict") or "skip").lower()
+            if vd not in verdict_counts:
+                vd = "skip"
+            verdict_counts[vd] += 1
+            if is_ver and vd == "no":
+                false_verified += 1
+            if (not is_ver) and vd == "yes":
+                missed += 1
+        else:
+            unlabelled += 1
 
     n = len(rows)
-    emit(f"Agent tasks: {n} | verified={verified_cnt} | not_verified={not_verified_cnt}")
-    emit(f"Mean calls={total_calls / n:.2f} | mean tokens={total_tokens / n:.1f}")
+    emit(f"Agent tasks: {n} | acted={acted_cnt} | verified={verified_cnt} | not_verified={not_verified_cnt} | unlabelled={unlabelled}")
+    if v2_count:
+        emit(f"v2 mean calls={v2_calls / v2_count:.2f} | v2 mean tokens={v2_tokens / v2_count:.1f}")
+    else:
+        emit("v2 mean calls=0.00 | v2 mean tokens=0.0")
+    emit(
+        f"Verdicts: yes={verdict_counts['yes']} no={verdict_counts['no']} skip={verdict_counts['skip']} "
+        f"| FALSE-VERIFIED={false_verified} | MISSED={missed}"
+    )
+    if tier_counts:
+        emit("By tier: " + ", ".join(f"{k}={v}" for k, v in sorted(tier_counts.items())))
     emit("By stop reason: " + ", ".join(f"{k}={v}" for k, v in sorted(by_reason.items())))
     emit("Last 10 tasks:")
     for r in rows[-10:]:
@@ -1376,7 +1410,8 @@ def run_agent_stats(
         sc = len(list(r.get("steps") or ()))
         mc = int(r.get("model_calls", 0) or 0)
         st = str(r.get("status") or r.get("stop_reason") or "")
-        emit(f"  {ts} | goal_len={gl} | steps={sc} | calls={mc} | {st}")
+        vd_s = f" | verdict={r.get('verdict')}" if r.get("schema_version") == 2 else ""
+        emit(f"  {ts} | goal_len={gl} | steps={sc} | calls={mc} | {st}{vd_s}")
     return 0
 
 
@@ -1516,6 +1551,17 @@ def run_agent_demo(
         if res.answer:
             emit(f"Model says: {res.answer}")
             emit(f"LOCA observed: {res.last_effect or 'no state-changing action performed'}")
+
+        if act:
+            v_raw = (_read_line_with_timeout("Did LOCA do what you wanted? (yes/no/skip)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()
+            verdict = v_raw if v_raw in ("yes", "no") else "skip"
+            res.verdict = verdict
+            from loca.core.gui_loop import append_verdict_to_log
+
+            append_verdict_to_log(
+                Path(log_path) if log_path is not None else (get_project_root() / "data" / "agent_log.jsonl"),
+                verdict,
+            )
 
         if act and res.undo_stack:
             ans = (_read_line_with_timeout("Undo the last task? (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()

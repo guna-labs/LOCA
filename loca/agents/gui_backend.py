@@ -703,6 +703,51 @@ class ControlInfo:
     tree_pos: int = -1
     sibling_index: int = 0
     patterns: tuple[str, ...] = ()
+    runtime_id: tuple[int, ...] | None = None
+    fingerprint: str = ""
+
+
+def read_runtime_id(node: Any) -> tuple[int, ...] | None:
+    """Safely reads UIA RuntimeId via uiautomation Control.GetRuntimeId()."""
+    if node is None:
+        return None
+    fn = getattr(node, "GetRuntimeId", None)
+    if not callable(fn):
+        return None
+    try:
+        raw = fn()
+        if raw:
+            return tuple(int(x) for x in raw)
+    except Exception:
+        return None
+    return None
+
+
+def control_fingerprint(ctrl: Any, *, parent_types: Sequence[str] = ()) -> str:
+    """Builds a stable identity string from RuntimeId (if present) or structural fingerprint."""
+    rid = getattr(ctrl, "runtime_id", None)
+    if rid:
+        return "rid:" + ",".join(str(int(x)) for x in rid)
+    fp = getattr(ctrl, "fingerprint", "")
+    if fp:
+        return str(fp)
+    ctype = str(getattr(ctrl, "control_type", "") or "").strip().lower()
+    aid = str(getattr(ctrl, "automation_id", "") or "").strip()
+    cls = str(getattr(ctrl, "class_name", "") or "").strip()
+    rect = getattr(ctrl, "rect", None)
+    r_str = ",".join(str(int(x)) for x in rect) if isinstance(rect, tuple) and len(rect) == 4 else ""
+    p_str = "/".join(str(p).strip().lower() for p in parent_types)
+    return f"fp:{ctype}|{aid}|{cls}|{r_str}|{p_str}"
+
+
+def find_control_by_identity(identity: str, controls: Sequence[Any]) -> Any | None:
+    """Finds a control in a fresh observation strictly by RuntimeId/fingerprint (never numeric id)."""
+    if not identity:
+        return None
+    for c in controls:
+        if control_fingerprint(c) == identity:
+            return c
+    return None
 
 
 def _is_pua_single_char(text: str) -> bool:
@@ -3405,6 +3450,8 @@ class FakeGuiBackend:
             tree_pos=ctrl.tree_pos,
             sibling_index=ctrl.sibling_index,
             patterns=ctrl.patterns,
+            runtime_id=ctrl.runtime_id,
+            fingerprint=ctrl.fingerprint,
         )
         self.actions_log.append({"kind": "toggle", "id": control_id, "real": used_real, "after": new_state})
         self._run_hook("toggle", control_id)

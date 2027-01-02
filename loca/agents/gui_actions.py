@@ -204,6 +204,8 @@ class GuiActionExecutor:
         action: GuiAction,
         *,
         confirm_fn: Callable[[str], str] | None = None,
+        heading: str = "",
+        is_undo: bool = False,
     ) -> GuiActionResult:
         """Runs a single GUI action strictly through enabled/consent -> stale -> stop -> gate -> execute -> verify -> audit."""
         import time as _time
@@ -285,14 +287,34 @@ class GuiActionExecutor:
                 return res
 
         # 4. Gate classification
+        ctype_low = str(getattr(control, "control_type", "") or "").strip().lower() if control is not None else ""
+        if is_undo and ctype_low == "hyperlink":
+            res = GuiActionResult(
+                ok=False,
+                decision=REFUSE,
+                reason="hyperlink_refused_in_undo",
+                message="Refused: Hyperlink controls are not allowed inside undo.",
+            )
+            self._write_audit(action=action, control=control, decision=REFUSE, reason="hyperlink_refused_in_undo", ok=False, before={}, after={})
+            return res
+
         gate = classify(action, control, window, blocked_apps=self.blocked_apps)
         if gate.decision == REFUSE:
             res = GuiActionResult(ok=False, decision=REFUSE, reason=gate.reason, message=f"Refused: {gate.reason}")
             self._write_audit(action=action, control=control, decision=REFUSE, reason=gate.reason, ok=False, before={}, after={})
             return res
 
-        if gate.decision == ASK:
-            prompt = f"GUI action requires confirmation: {action.kind} on '{normalize_control_name(getattr(control, 'name', '') or '')}' ({gate.reason}). Type yes to run it. Anything else cancels."
+        if gate.decision == ASK or (ctype_low == "hyperlink" and heading):
+            cname_norm = normalize_control_name(getattr(control, "name", "") or "")
+            ctype_lbl = str(getattr(control, "control_type", "") or "control").strip() or "control"
+            proc_lbl = str(getattr(window, "process_name", "") or "unknown").strip() or "unknown"
+            hd_part = f" (heading '{heading}')" if heading else ""
+            warn_part = ": this link may open a web page" if ctype_low == "hyperlink" else ""
+            prefix = "Undo: " if is_undo else "GUI action requires confirmation: "
+            prompt = (
+                f"{prefix}{action.kind} {ctype_lbl} '{cname_norm}' in {proc_lbl}{hd_part}{warn_part} "
+                f"({gate.reason}). Type yes to run it. Anything else cancels."
+            )
             reply = ""
             if confirm_fn is not None:
                 try:

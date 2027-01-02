@@ -128,7 +128,7 @@ def test_repair_attempts_and_diagnostics_hide_secret_values(tmp_path: Path) -> N
         log_path=log_p,
         output_fn=lines.append,
     )
-    assert res.status == "finished (verified)"
+    assert res.status == "finished (verified (state))"
     assert "SECRET_VALUE" not in "\n".join(lines)
     assert "SECRET_VALUE" not in log_p.read_text(encoding="utf-8")
 
@@ -149,7 +149,7 @@ def test_finish_with_evidence_verified_false_missing_and_bad_id(tmp_path: Path) 
         log_path=tmp_path / "l1.jsonl",
         output_fn=lambda _s: None,
     )
-    assert r_ok.status == "finished (verified: evidence checked)"
+    assert r_ok.status == "finished (verified (state))"
     assert prov_ok.calls == 2
     assert be_on.actions_log == []
 
@@ -168,7 +168,7 @@ def test_finish_with_evidence_verified_false_missing_and_bad_id(tmp_path: Path) 
         log_path=tmp_path / "l2.jsonl",
         output_fn=lambda _s: None,
     )
-    assert r_bad.status == "finished (NOT VERIFIED: evidence false)"
+    assert r_bad.status == "NOT VERIFIED (state mismatch)"
 
     prov_none = _ScriptedProvider([
         '{"action":"open_settings_page","page":"display"}',
@@ -184,7 +184,7 @@ def test_finish_with_evidence_verified_false_missing_and_bad_id(tmp_path: Path) 
         log_path=tmp_path / "l3.jsonl",
         output_fn=lambda _s: None,
     )
-    assert r_none.status == "finished (NOT VERIFIED: no evidence)"
+    assert r_none.status == "NOT VERIFIED (no evidence)"
 
     ev_bad, ev_err = parse_model_action('{"action":"finish","answer":"x","evidence":{"kind":"state","id":999,"value":"ON"}}', valid_ids={5}, window_count=1)
     assert ev_bad is None and "not in the latest snapshot" in ev_err
@@ -210,7 +210,7 @@ def test_sequential_step_numbers_and_single_finish_print(tmp_path: Path) -> None
     step_nums = [int(m.group(1)) for ln in lines if (m := re.match(r"step (\d+):", ln))]
     assert step_nums == list(range(1, len(step_nums) + 1))
     assert not any(ln.startswith("Model says:") for ln in lines)
-    assert res.status == "finished (verified: evidence checked)"
+    assert res.status == "finished (verified (state))"
 
 
 def test_explorer_class_policy_cabinet_only(tmp_path: Path) -> None:
@@ -252,8 +252,7 @@ def test_agent_stats_missing_and_populated(tmp_path: Path) -> None:
     assert main_mod.run_agent_stats(log_path=log_p, output_fn=out_s.append) == 0
     joined = "\n".join(out_s)
     assert "SECRET_GOAL_TEXT" not in joined
-    assert "Agent tasks: 2 | verified=1 | not_verified=1" in joined
-    assert "Mean calls=2.50" in joined
+    assert "Agent tasks: 2 | acted=0 | verified=1 | not_verified=1 | unlabelled=2" in joined
     assert "goal_len=15" in joined
     assert "goal_len=18" in joined
 

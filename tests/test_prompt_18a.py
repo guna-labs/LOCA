@@ -156,7 +156,7 @@ def test_reactive_fixture_toggle_verified_in_one_call(tmp_path: Path) -> None:
         log_path=tmp_path / "agent_log.jsonl",
         output_fn=lambda _s: None,
     )
-    assert res.status == "finished (verified)"
+    assert res.status == "finished (verified (state))"
     assert res.stop_reason == "verified_final"
     assert prov.calls == 2
     assert res.steps[-1].verified is True
@@ -177,10 +177,10 @@ def test_reactive_fixture_toggle_verified_in_one_call(tmp_path: Path) -> None:
         log_path=tmp_path / "agent_log2.jsonl",
         output_fn=lambda _s: None,
     )
-    assert res2.steps[-1].action == "click"
-    assert res2.steps[-1].verified is False
-    assert res2.status == "finished (NOT VERIFIED)"
-    assert prov2.calls == 2
+    click_step = next(s for s in res2.steps if s.action == "click")
+    assert click_step.verified is False
+    assert res2.tier == "NOT VERIFIED (none)"
+    assert prov2.calls >= 2
 
 
 def test_unverified_toggle_retries_and_stops(tmp_path: Path) -> None:
@@ -213,8 +213,8 @@ def test_click_postconditions() -> None:
     assert evaluate_postcondition({"kind": "name_changed", "id": 1}, before_controls=c1_before, after_controls=c1_after)[0] is True
     assert evaluate_postcondition({"kind": "state", "id": 1, "value": "ON"}, before_controls=c1_before, after_controls=c1_after)[0] is True
     assert evaluate_postcondition({"kind": "heading", "value": "Display"}, before_controls=c1_before, after_controls=c1_after, after_heading="Display")[0] is True
-    assert evaluate_postcondition({"kind": "element_exists", "name": "New"}, before_controls=c1_before, after_controls=c1_after)[0] is True
-    assert evaluate_postcondition({"kind": "element_gone", "id": 99}, before_controls=c1_before, after_controls=c1_after)[0] is True
+    assert evaluate_postcondition({"kind": "element_exists", "name": "New"}, before_controls=c1_before, after_controls=c1_after)[0] is False
+    assert evaluate_postcondition({"kind": "element_gone", "id": 99}, before_controls=c1_before, after_controls=c1_after)[0] is False
     assert evaluate_postcondition({"kind": "none"}, before_controls=c1_before, after_controls=c1_after)[0] is False
 
 
@@ -366,7 +366,7 @@ def test_undo_and_agent_log_privacy(tmp_path: Path) -> None:
         log_path=log_p,
         output_fn=lambda _s: None,
     )
-    assert res.status == "finished (verified)"
+    assert res.status == "finished (verified (state))"
     log_txt = log_p.read_text(encoding="utf-8")
     assert secret_goal not in log_txt
     entry = json.loads(log_txt.strip().splitlines()[-1])

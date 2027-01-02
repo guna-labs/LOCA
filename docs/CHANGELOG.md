@@ -2639,3 +2639,27 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18E: Element identity, evidence tiers, safe undo, human verdicts (2027-01-02)
+
+### Created
+- tests/test_prompt_18e.py :: Added 6 tests covering card-navigation final-ignored then toggle verified (state), evidence tiers & weak finish.evidence, new-window warning & Hyperlink refusal/safe undo, enriched ASK prompt & Hyperlink warning, grouped observations & instruction budget (<=600t), and schema_version=2 human verdicts & FALSE-VERIFIED/MISSED stats
+
+### Modified
+- data/agent_log.jsonl :: Appended by test_entrypoints main() smoke test (gitignored, not committed)
+- data/gui_log.jsonl :: Appended by test_entrypoints main() --act smoke test (gitignored, not committed)
+- docs/DESIGN.md :: Added Prompt 18E design note on element identity, evidence tiers, final-as-request, grouped observations, safe undo, and schema_version=2 verdicts
+- docs/PRIVACY.md :: Documented only verdict labels (yes/no/skip) and opened process names (no titles) are stored
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18E and added Prompt 18E Done row (65 tools / 61 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 18E note on Hyperlink refusal in undo, enriched ASK prompts, new-window warnings, and safe identity-only undo
+- loca/__main__.py :: Added human verdict prompt (yes/no/skip) after --act runs and upgraded run_agent_stats() with acted, unlabelled, v2 means, Verdicts, By tier, FALSE-VERIFIED, and MISSED
+- loca/agents/gui_actions.py :: Added heading/is_undo kwargs to execute(), refused Hyperlink inside undo (hyperlink_refused_in_undo), enriched ASK prompts with control type/process/heading, and prompted with warning for Hyperlink in Settings
+- loca/agents/gui_backend.py :: Added optional runtime_id/fingerprint fields to ControlInfo, read_runtime_id(), control_fingerprint(), find_control_by_identity(), and preserved identity in FakeGuiBackend.toggle_control()
+- loca/core/gui_loop.py :: Rewrote post-action checks, effect reporting, and undo to resolve strictly by identity; added navigation/new-window detection, evidence tiers, final-as-request, grouped observations, Hyperlink-refusing undo, schema_version=2 log entries, and append_verdict_to_log()
+- tests/test_prompt_18a.py :: Updated status tiers, final-ignored behavior, and identity-based element_gone assertions for 18E
+- tests/test_prompt_18c.py :: Updated status tiers, final-ignored behavior, and effect report assertions for 18E
+- tests/test_prompt_18d.py :: Updated status tiers and evidence assertions for 18E
+
+### Deleted
+- none
