@@ -29,6 +29,7 @@ class SettingsPageEntry:
     title: str
     synonyms: tuple[str, ...]
     source: str
+    landing: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -36,9 +37,25 @@ class ResolveResult:
     ok: bool
     slug: str | None = None
     title: str | None = None
+    synonyms: tuple[str, ...] = ()
+    landing: tuple[str, ...] = ()
     ambiguous: tuple[str, ...] = ()
     closest: tuple[str, ...] = ()
     error: str | None = None
+
+
+def accepted_leaf_names(
+    title: str,
+    synonyms: tuple[str, ...] | list[str] = (),
+    landing: tuple[str, ...] | list[str] = (),
+) -> set[str]:
+    """Returns normalized accepted leaf headings for a Settings page request."""
+    out: set[str] = set()
+    for s in (title, *synonyms, *landing):
+        ns = _norm(s)
+        if ns:
+            out.add(ns)
+    return out
 
 
 def load_catalog(path: Path | None = None) -> list[SettingsPageEntry]:
@@ -52,6 +69,7 @@ def load_catalog(path: Path | None = None) -> list[SettingsPageEntry]:
                 title=str(item["title"]),
                 synonyms=tuple(str(s) for s in (item.get("synonyms") or ())),
                 source=str(item.get("source") or "memory"),
+                landing=tuple(str(s) for s in (item.get("landing") or ())),
             )
         )
     return entries
@@ -76,7 +94,7 @@ def resolve_settings_page(query: str, *, catalog: list[SettingsPageEntry] | None
     # 1. Exact slug match
     if raw_q in by_slug:
         ent = by_slug[raw_q]
-        return ResolveResult(ok=True, slug=ent.slug, title=ent.title)
+        return ResolveResult(ok=True, slug=ent.slug, title=ent.title, synonyms=ent.synonyms, landing=ent.landing)
 
     # Reject malformed raw slug shapes with uppercase or forbidden chars when no spaces exist
     if " " not in raw_q and any(c in raw_q for c in (":", "/", "\\", "?", "=")):
@@ -96,7 +114,8 @@ def resolve_settings_page(query: str, *, catalog: list[SettingsPageEntry] | None
         if nq in keys:
             exact_hits.append(ent)
     if len(exact_hits) == 1:
-        return ResolveResult(ok=True, slug=exact_hits[0].slug, title=exact_hits[0].title)
+        ent = exact_hits[0]
+        return ResolveResult(ok=True, slug=ent.slug, title=ent.title, synonyms=ent.synonyms, landing=ent.landing)
     if len(exact_hits) > 1:
         titles = tuple(e.title for e in exact_hits[:5])
         return ResolveResult(
@@ -122,7 +141,13 @@ def resolve_settings_page(query: str, *, catalog: list[SettingsPageEntry] | None
     top_score, top_ent = scored[0]
     second_score = scored[1][0] if len(scored) > 1 else 0.0
     if top_score >= FUZZY_MIN_SCORE and (top_score - second_score) >= FUZZY_MIN_MARGIN:
-        return ResolveResult(ok=True, slug=top_ent.slug, title=top_ent.title)
+        return ResolveResult(
+            ok=True,
+            slug=top_ent.slug,
+            title=top_ent.title,
+            synonyms=top_ent.synonyms,
+            landing=top_ent.landing,
+        )
 
     # Two near-equal high matches -> ask which one
     if top_score >= FUZZY_MIN_SCORE and (top_score - second_score) < FUZZY_MIN_MARGIN:

@@ -265,16 +265,18 @@ def test_demo_prints_candidates_stops_at_verified_and_no_input_calls() -> None:
     )
     assert rc == 0
     joined = "\n".join(lines)
-    assert "CANDIDATE HEADINGS:" in joined
+    assert "band:" in joined
+    assert "breadcrumb:" in joined
+    assert "leaf: 'Date & time'" in joined
     assert "'Date & time'" in joined
     assert "Search box" not in joined
     assert "Below fold" not in joined
     assert "Secret Pass" not in joined
-    assert "current_choice='Date & time' matches=True" in joined
+    assert "decision: accepted" in joined
     assert "RESULT: verified" in joined
     assert "timing:" in joined
-    # Only 1 poll because verified stopped immediately
-    assert sum(1 for ln in lines if ln.startswith("poll ")) == 1
+    # Two consecutive confirming polls required in 17F
+    assert sum(1 for ln in lines if ln.startswith("poll ")) == 2
     # No input methods invoked
     assert be.actions_log == []
 

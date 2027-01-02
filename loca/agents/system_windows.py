@@ -8,11 +8,191 @@ Built in Prompt 5C.
 import logging
 from typing import Any, Callable
 
+from loca.agents.gui_backend import extract_settings_title_band
 from loca.agents.launcher import LaunchError, TARGETS, launch, launch_settings_uri, validate_settings_slug
 from loca.core.models import Agent, Level, ParamSpec, Result, ToolSpec
-from loca.core.settings_pages import _norm as _norm_page_text, resolve_settings_page
+from loca.core.settings_pages import _norm as _norm_page_text, accepted_leaf_names, resolve_settings_page
 
 logger = logging.getLogger("loca")
+
+
+def _extract_win_rect(raw_node: Any, gui_backend: Any) -> tuple[int, int, int, int] | None:
+    fw_rect = getattr(gui_backend, "_fixture_window_rect", None)
+    if isinstance(fw_rect, tuple) and len(fw_rect) == 4 and fw_rect[3] > fw_rect[1]:
+        return fw_rect
+    lw_rect = getattr(gui_backend, "last_window_rect", None)
+    if isinstance(lw_rect, tuple) and len(lw_rect) == 4 and lw_rect[3] > lw_rect[1]:
+        return lw_rect
+    try:
+        br = getattr(raw_node, "BoundingRectangle", None)
+        if br is not None:
+            rect = (int(br.left), int(br.top), int(br.right), int(br.bottom))
+            if rect[3] > rect[1]:
+                return rect
+    except Exception:
+        pass
+    return None
+
+
+def verify_settings_page_heading(
+    expected_title: str,
+    *,
+    accepted_leaves: set[str] | tuple[str, ...] | list[str] = (),
+    screen_control_enabled: bool = False,
+    consent_store: Any | None = None,
+    gui_backend: Any | None = None,
+    stop_flag: Any | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    mono_fn: Callable[[], float] | None = None,
+    poll_callback: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[str, str]:
+    """Single shared Settings page verification used by BOTH open_settings_page and --settings-verify-demo.
+
+    Uses the DPI-independent title band (tallest top-25% Text controls, excluding empty/PUA/ChevronTextBlock).
+    Only the LEAF (last breadcrumb item) is accepted; ancestors NEVER verify.
+    First poll waits >= 300ms after launch; polls every 500ms up to 6s; requires 2 consecutive matching polls.
+    Returns ("verified", leaf), ("mismatch", seen_leaf), ("stopped", msg), or ("unverified", reason_code).
+    """
+    import time as _time
+
+    if not screen_control_enabled:
+        return "unverified", "screen_reading_disabled"
+    if gui_backend is None:
+        return "unverified", "gui_backend_unavailable"
+    has_consent = False
+    try:
+        has_consent = bool(consent_store is not None and consent_store.has_screen_consent())
+    except Exception as exc:
+        logger.debug("Settings consent check failed", exc_info=True)
+        return "unverified", f"error:{type(exc).__name__}"
+    if not has_consent:
+        return "unverified", "no_screen_consent"
+
+    pauser = sleep_fn or _time.sleep
+    clock = mono_fn or _time.monotonic
+    accepted_norm = {_norm_page_text(x) for x in (accepted_leaves or (expected_title,)) if _norm_page_text(x)}
+    if not accepted_norm:
+        nt = _norm_page_text(expected_title)
+        if nt:
+            accepted_norm.add(nt)
+
+    if stop_flag is not None and stop_flag.is_set():
+        return "stopped", "Stopped by user."
+
+    start_t = clock()
+    deadline = start_t + 6.0
+    pauser(0.3)
+
+    last_leaf = ""
+    last_leaf_norm = ""
+    consecutive_ok = 0
+    saw_window = False
+    saw_band = False
+    saw_leaf_change_after_accept = False
+    distinct_leaves: set[str] = set()
+    poll_idx = 0
+
+    while True:
+        if stop_flag is not None and stop_flag.is_set():
+            return "stopped", "Stopped by user."
+        poll_idx += 1
+        elapsed_ms = (clock() - start_t) * 1000.0
+        try:
+            wins = (
+                gui_backend.find_app_windows("settings", max_results=1)
+                if hasattr(gui_backend, "find_app_windows")
+                else []
+            )
+            if not wins:
+                if poll_callback is not None:
+                    poll_callback({
+                        "poll": poll_idx,
+                        "elapsed_ms": elapsed_ms,
+                        "window": False,
+                        "band": [],
+                        "breadcrumb": [],
+                        "leaf": "",
+                        "accepted": False,
+                        "why": "window_not_found",
+                    })
+            else:
+                saw_window = True
+                w_info, raw_node = wins[0]
+                try:
+                    _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
+                except TypeError:
+                    _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node)
+                win_rect = _extract_win_rect(raw_node, gui_backend)
+                band, breadcrumb, leaf = extract_settings_title_band(ctrls or (), window_rect=win_rect)
+                leaf_norm = _norm_page_text(leaf)
+                is_accepted = False
+                if not leaf:
+                    why = "heading_not_found"
+                    consecutive_ok = 0
+                else:
+                    saw_band = True
+                    distinct_leaves.add(leaf_norm)
+                    is_accepted = leaf_norm in accepted_norm
+                    if is_accepted:
+                        if last_leaf_norm == leaf_norm:
+                            consecutive_ok += 1
+                            why = f"accepted (confirm {consecutive_ok}/2)"
+                        else:
+                            consecutive_ok = 1
+                            why = "accepted (confirm 1/2)"
+                    else:
+                        if consecutive_ok > 0:
+                            saw_leaf_change_after_accept = True
+                        consecutive_ok = 0
+                        if any(_norm_page_text(anc) in accepted_norm for anc in breadcrumb[:-1]):
+                            why = "not accepted (ancestor breadcrumb only)"
+                        else:
+                            why = f"not accepted (leaf '{leaf}' != expected)"
+                    last_leaf = leaf
+                    last_leaf_norm = leaf_norm
+
+                if poll_callback is not None:
+                    band_items = [
+                        {
+                            "name": str(c.name).strip(),
+                            "height": (int(c.rect[3]) - int(c.rect[1])) if c.rect is not None else 0,
+                            "rect": c.rect,
+                        }
+                        for c in band
+                    ]
+                    poll_callback({
+                        "poll": poll_idx,
+                        "elapsed_ms": elapsed_ms,
+                        "window": True,
+                        "proc": str(getattr(w_info, "process_name", "")),
+                        "hwnd": int(getattr(w_info, "hwnd", 0) or 0),
+                        "nodes": int(getattr(gui_backend, "last_node_count", len(ctrls or ())) or 0),
+                        "band": band_items,
+                        "breadcrumb": breadcrumb,
+                        "leaf": leaf,
+                        "accepted": is_accepted,
+                        "why": why,
+                    })
+
+                if consecutive_ok >= 2:
+                    return "verified", leaf
+        except Exception as exc:
+            logger.debug("Settings heading verification failed", exc_info=True)
+            return "unverified", f"error:{type(exc).__name__}"
+
+        if clock() >= deadline:
+            break
+        pauser(0.5)
+
+    if not saw_window:
+        return "unverified", "window_not_found"
+    if not saw_band:
+        return "unverified", "heading_not_found"
+    if saw_leaf_change_after_accept or len(distinct_leaves) > 1 and consecutive_ok == 1:
+        return "unverified", "unstable"
+    if last_leaf:
+        return "mismatch", last_leaf
+    return "unverified", "poll_timeout"
 
 # Phrase templates for each of the 12 launcher targets
 TARGET_PHRASES: dict[str, tuple[str, ...]] = {
@@ -86,6 +266,7 @@ class SystemWindowsAgent(Agent):
         screen_control_enabled: bool = False,
         consent_store: Any | None = None,
         gui_backend: Any | None = None,
+        stop_flag: Any | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         mono_fn: Callable[[], float] | None = None,
     ) -> None:
@@ -100,6 +281,7 @@ class SystemWindowsAgent(Agent):
         self._screen_control_enabled = bool(screen_control_enabled)
         self._consent_store = consent_store
         self._gui_backend = gui_backend
+        self._stop_flag = stop_flag
         self._sleep_fn = sleep_fn
         self._mono_fn = mono_fn
 
@@ -110,68 +292,25 @@ class SystemWindowsAgent(Agent):
             return self._quota_guard_fn()
         return None
 
-    def _verify_settings_heading(self, expected_title: str) -> tuple[str, str]:
-        """Polls up to 6s with light enumeration to verify the Settings page heading/breadcrumb.
-
-        Returns ("verified", heading), ("mismatch", seen_heading), or ("unverified", reason_code).
-        """
-        import time as _time
-
-        if not self._screen_control_enabled:
-            return "unverified", "screen_reading_disabled"
-        if self._gui_backend is None:
-            return "unverified", "gui_backend_unavailable"
-        has_consent = False
-        try:
-            has_consent = bool(self._consent_store is not None and self._consent_store.has_screen_consent())
-        except Exception as exc:
-            logger.debug("Settings consent check failed", exc_info=True)
-            return "unverified", f"error:{type(exc).__name__}"
-        if not has_consent:
-            return "unverified", "no_screen_consent"
-
-        pauser = self._sleep_fn or _time.sleep
-        clock = self._mono_fn or _time.monotonic
-        want = _norm_page_text(expected_title)
-        deadline = clock() + 6.0
-        last_seen = ""
-        saw_window = False
-        saw_headings = False
-        while True:
-            try:
-                wins = self._gui_backend.find_app_windows("settings", max_results=1) if hasattr(self._gui_backend, "find_app_windows") else []
-                if wins:
-                    saw_window = True
-                    w_info, raw_node = wins[0]
-                    try:
-                        _sid, ctrls = self._gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
-                    except TypeError:
-                        _sid, ctrls = self._gui_backend.snapshot_from_enumeration(w_info, raw_node)
-                    headings = [
-                        str(getattr(c, "name", "") or "").strip()
-                        for c in (ctrls or ())
-                        if str(getattr(c, "control_type", "") or "").lower() in ("text", "heading", "listitem")
-                        and str(getattr(c, "name", "") or "").strip()
-                    ]
-                    for h in headings:
-                        if _norm_page_text(h) == want:
-                            return "verified", h
-                    if headings:
-                        saw_headings = True
-                        last_seen = headings[-1]
-            except Exception as exc:
-                logger.debug("Settings heading verification failed", exc_info=True)
-                return "unverified", f"error:{type(exc).__name__}"
-            if clock() >= deadline:
-                break
-            pauser(0.3)
-        if last_seen:
-            return "mismatch", last_seen
-        if not saw_window:
-            return "unverified", "window_not_found"
-        if not saw_headings:
-            return "unverified", "heading_not_found"
-        return "unverified", "poll_timeout"
+    def _verify_settings_heading(
+        self,
+        expected_title: str,
+        *,
+        accepted_leaves: set[str] | tuple[str, ...] | list[str] = (),
+        poll_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> tuple[str, str]:
+        """Delegates directly to the single shared verify_settings_page_heading function."""
+        return verify_settings_page_heading(
+            expected_title,
+            accepted_leaves=accepted_leaves or (expected_title,),
+            screen_control_enabled=self._screen_control_enabled,
+            consent_store=self._consent_store,
+            gui_backend=self._gui_backend,
+            stop_flag=self._stop_flag,
+            sleep_fn=self._sleep_fn,
+            mono_fn=self._mono_fn,
+            poll_callback=poll_callback,
+        )
 
     def tools(self) -> list[ToolSpec]:
         """Generates the 12 fixed launcher tools in a loop from TARGETS."""
@@ -224,7 +363,17 @@ class SystemWindowsAgent(Agent):
                     return Result(ok=False, message=res.error or f"Could not find Settings page '{page}'.", tool="open_settings_page")
                 clean_slug = validate_settings_slug(res.slug)
                 self._settings_uri_launcher(clean_slug)
-                status, seen = self._verify_settings_heading(res.title)
+                accepted = accepted_leaf_names(res.title, res.synonyms, res.landing)
+                status, seen = self._verify_settings_heading(res.title, accepted_leaves=accepted)
+                if status == "stopped":
+                    return Result(
+                        ok=False,
+                        message="Stopped by user.",
+                        verified=False,
+                        needs_device_check=False,
+                        tool="open_settings_page",
+                        data={"slug": clean_slug, "title": res.title, "verified": False, "reason": "stopped"},
+                    )
                 if status == "verified":
                     return Result(
                         ok=True,

@@ -2494,3 +2494,26 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17F: Settings verification reads the page-title leaf (2027-01-02)
+
+### Created
+- tests/fixtures/ui/settings_title_accounts.json :: Real-row Settings Accounts/Your info title-band fixture (USERNAME/ACCOUNT_TYPE placeholders)
+- tests/fixtures/ui/settings_title_dateandtime.json :: Real-row Settings Date & time title-band fixture with sidebar noise
+- tests/fixtures/ui/settings_title_nightlight.json :: Real-row Settings Night light breadcrumb title-band fixture
+- tests/fixtures/ui/settings_title_personalization.json :: Real-row Settings Personalization hub title-band fixture with PUA glyphs
+- tests/test_prompt_17f.py :: Added 9 tests covering title-band extraction, 2-poll sequence verification, ancestor rejection, mismatch, unstable, empty/glyph band, stop flag, shared-function contract, and catalog landing field
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 17F design note on DPI-independent title band, leaf-only verification, and 2-poll confirmation
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17F and added Prompt 17F Done row (65 tools / 61 declared unchanged)
+- loca/__main__.py :: Updated run_settings_verify_demo() to call the shared verify_settings_page_heading() and print band/heights/breadcrumb/leaf/decision per poll
+- loca/agents/gui_backend.py :: Added extract_settings_title_band(), top-level json/Path imports, and FakeGuiBackend.from_fixture_sequence()
+- loca/agents/system_windows.py :: Added single shared verify_settings_page_heading() (300ms delay, 500ms/6s 2-poll confirm, unstable reason, StopFlag check), wired SystemWindowsAgent._verify_settings_heading() to it, and handled stopped status in open_settings_page
+- loca/core/settings_pages.py :: Added optional landing field to SettingsPageEntry/ResolveResult and accepted_leaf_names() helper
+- loca/data/settings_pages.json :: Added landing=["Your info"] to yourinfo (Accounts) entry only
+- tests/test_prompt_17e.py :: Updated demo output assertions for 17F band/breadcrumb/leaf format and 2-poll confirmation
+
+### Deleted
+- none

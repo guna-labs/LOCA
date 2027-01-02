@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 65
 - Declared count: 61
-- Current snapshot ID: 17E
-- Current phase: Prompt 17E (verification reason codes and Settings heading diagnostic)
+- Current snapshot ID: 17F
+- Current phase: Prompt 17F (Settings verification reads the page-title leaf with 2-poll confirmation)
 
 ## Prompt Roadmap
 
@@ -67,6 +67,7 @@
 | 17C | Light enumeration, lazy pattern probing, timing | Done | 2027-01-01 | Added `enumerate_controls(light=True)` (zero pattern probes) and `probe_patterns()`, lazily probed only matched/selected controls across `read_window`/dump/toggle demo, replaced node-count stability with 2 reads 200ms apart on the chosen toggle, ordered Steps 1-5 with Step 3 always printed and 60s visual confirm AFTER Step 5, and added phase timing line + `ms`/`enum_ms` audit fields (`64` tools / `60` declared unchanged) |
 | 17D | Real-dump fixtures, Settings catalog & verification, ai_usage | Done | 2027-01-01 | Added 3 real-dump UI fixtures + `FakeGuiBackend.from_fixture()` + `--save` under `tests/fixtures/ui/`, 45-page `settings_pages.json` catalog + `rapidfuzz` resolver (score >= 85, margin >= 8) + 6s heading verification, SAFE read-only `ai_usage()` tool + shortlist boost, and omitted unmeasured phases in Notepad timing line (`65` tools / `61` declared) |
 | 17E | Verification reason codes & Settings heading diagnostic | Done | 2027-01-02 | Added explicit reason codes to `_verify_settings_heading()` (`screen_reading_disabled`, `gui_backend_unavailable`, `no_screen_consent`, `window_not_found`, `heading_not_found`, `poll_timeout`, `error:<TypeName>` with DEBUG traceback and zero message leak), `get_top_heading_candidates(top_px=220, limit=10)` on `GuiBackend`/`FakeGuiBackend`, and read-only `--settings-verify-demo` with confined `--save` (`65` tools / `61` declared unchanged) |
+| 17F | Settings verification reads page-title leaf | Done | 2027-01-02 | Unified `open_settings_page` and `--settings-verify-demo` on shared `verify_settings_page_heading()` using DPI-independent `extract_settings_title_band()` (top 25%, `>= 0.9 * max_h`, excludes PUA/chevrons/passwords, leaf-only matching), added `landing=["Your info"]` for `yourinfo`, 300ms initial delay + 500ms/6s 2-poll confirmation + `unstable` reason + `StopFlag` check, 4 `settings_title_*.json` fixtures, and `FakeGuiBackend.from_fixture_sequence()` (`65` tools / `61` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

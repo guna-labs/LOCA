@@ -12,7 +12,9 @@ from collections import deque
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import json
 import os
+from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
 
@@ -614,6 +616,74 @@ class ControlInfo:
     tree_pos: int = -1
     sibling_index: int = 0
     patterns: tuple[str, ...] = ()
+
+
+def _is_pua_single_char(text: str) -> bool:
+    return len(text) == 1 and 0xE000 <= ord(text) <= 0xF8FF
+
+
+def extract_settings_title_band(
+    controls: Sequence[ControlInfo],
+    *,
+    window_rect: tuple[int, int, int, int] | None = None,
+) -> tuple[list[ControlInfo], list[str], str]:
+    """Extracts the DPI-independent Settings page title band (tallest top-25% Text controls).
+
+    Returns (band_items_sorted_left_to_right, breadcrumb_names, leaf_name).
+    Excludes empty names, single private-use-area glyphs, 'ChevronTextBlock', and password controls.
+    """
+    win_top = 0
+    win_height = 0
+    if window_rect is not None and len(window_rect) == 4 and int(window_rect[3]) > int(window_rect[1]):
+        win_top = int(window_rect[1])
+        win_height = int(window_rect[3]) - int(window_rect[1])
+    else:
+        tops: list[int] = []
+        bottoms: list[int] = []
+        for c in controls:
+            r = getattr(c, "rect", None)
+            if r is not None and len(r) == 4 and int(r[3]) > int(r[1]):
+                tops.append(int(r[1]))
+                bottoms.append(int(r[3]))
+        if tops and bottoms:
+            win_top = min(tops)
+            win_height = max(bottoms) - win_top
+
+    if win_height <= 0:
+        return [], [], ""
+
+    top_cutoff = win_top + 0.25 * win_height
+    candidates: list[ControlInfo] = []
+    for c in controls:
+        ct_low = str(getattr(c, "control_type", "") or "").lower()
+        if ct_low != "text":
+            continue
+        if bool(getattr(c, "is_password", False)):
+            continue
+        nm = str(getattr(c, "name", "") or "").strip()
+        if not nm or nm == "ChevronTextBlock" or _is_pua_single_char(nm):
+            continue
+        r = getattr(c, "rect", None)
+        if r is None or len(r) != 4 or int(r[3]) <= int(r[1]):
+            continue
+        if float(win_top) <= float(r[1]) <= top_cutoff:
+            candidates.append(c)
+
+    if not candidates:
+        return [], [], ""
+
+    max_h = max(int(c.rect[3]) - int(c.rect[1]) for c in candidates if c.rect is not None)
+    if max_h <= 0:
+        return [], [], ""
+    min_band_h = 0.9 * float(max_h)
+    band = [
+        c for c in candidates
+        if c.rect is not None and float(int(c.rect[3]) - int(c.rect[1])) >= min_band_h
+    ]
+    band.sort(key=lambda c: (int(c.rect[0]), int(c.rect[1])) if c.rect is not None else (0, 0))
+    breadcrumb = [str(c.name).strip() for c in band]
+    leaf = breadcrumb[-1] if breadcrumb else ""
+    return band, breadcrumb, leaf
 
 
 def resolve_top_level_identity(node: Any, fallback_win: Any = None) -> tuple[int, int]:
@@ -2531,6 +2601,67 @@ class FakeGuiBackend:
         inst.fixture_children_map = children_map
         return inst
 
+    @classmethod
+    def from_fixture_sequence(
+        cls,
+        fixtures: Sequence[str | Path | Sequence[ControlInfo]],
+        *,
+        window: WindowInfo | None = None,
+        target_hwnd: int = 100,
+        fg_hwnd: int = 100,
+        **kwargs: Any,
+    ) -> "FakeGuiBackend":
+        """Builds a FakeGuiBackend that returns a different control set on each poll."""
+        seq: list[list[ControlInfo]] = []
+        win_rect: tuple[int, int, int, int] | None = None
+        for entry in fixtures:
+            if isinstance(entry, (str, Path)):
+                raw = json.loads(Path(entry).read_text(encoding="utf-8"))
+                ctrls: list[ControlInfo] = []
+                for idx, item in enumerate(raw):
+                    r = item.get("rect")
+                    rect_t = None
+                    if isinstance(r, (list, tuple)) and len(r) == 4 and int(r[2]) > int(r[0]) and int(r[3]) > int(r[1]):
+                        rect_t = (int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+                    if idx == 0 and str(item.get("type") or "").lower() == "window":
+                        if rect_t is not None and win_rect is None:
+                            win_rect = rect_t
+                        continue
+                    ctrls.append(ControlInfo(
+                        control_type=str(item.get("type") or ""),
+                        name=str(item.get("name") or ""),
+                        enabled=bool(item.get("enabled", True)),
+                        toggle_state=str(item["state"]).upper() if item.get("state") is not None else None,
+                        ctrl_id=int(item.get("id", idx)),
+                        rect=rect_t,
+                        automation_id=str(item.get("aid") or ""),
+                        class_name=str(item.get("class") or ""),
+                        patterns=tuple(str(p) for p in (item.get("patterns") or ())),
+                    ))
+                seq.append(ctrls)
+            else:
+                seq.append(list(entry))
+        win = window or WindowInfo(
+            title="Settings",
+            process_name="SystemSettings.exe",
+            window_class="ApplicationFrameWindow",
+            title_visible=True,
+            hwnd=target_hwnd,
+            pid=1000,
+        )
+        inst = cls(
+            windows=[win],
+            controls=list(seq[0]) if seq else [],
+            active_window=win,
+            target_hwnd=win.hwnd or target_hwnd,
+            fg_hwnd=win.hwnd or fg_hwnd,
+            **kwargs,
+        )
+        inst._fixture_sequence = seq
+        inst._fixture_seq_idx = 0
+        inst._fixture_window_rect = win_rect
+        return inst
+
     def __init__(
         self,
         windows: Sequence[WindowInfo] = (),
@@ -2791,6 +2922,15 @@ class FakeGuiBackend:
     ) -> tuple[int, list[ControlInfo]]:
         self.current_snapshot_id += 1
         self.active_window = win_info
+        fseq = getattr(self, "_fixture_sequence", None)
+        if fseq:
+            sidx = int(getattr(self, "_fixture_seq_idx", 0))
+            cur_list = fseq[min(sidx, len(fseq) - 1)]
+            self._fixture_seq_idx = sidx + 1
+            self.controls = {
+                (c.ctrl_id if c.ctrl_id is not None else i): c
+                for i, c in enumerate(cur_list, start=1)
+            }
         wmap = getattr(self, "window_controls_map", None)
         if wmap is not None and win_info.hwnd in wmap:
             self.controls = {

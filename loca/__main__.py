@@ -966,21 +966,21 @@ def run_settings_verify_demo(
     sys_win_agent: Any | None = None,
     backend: Any | None = None,
     consent_store: Any | None = None,
+    stop_flag: Any | None = None,
     output_fn: Callable[[str], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     mono_fn: Callable[[], float] | None = None,
+    verify_fn: Callable[..., tuple[str, str]] | None = None,
 ) -> int:
-    """Read-only diagnostic showing top-220px Settings heading candidates and current verification choice."""
+    """Read-only diagnostic calling the shared verify_settings_page_heading() and printing band/breadcrumb/leaf."""
     import json as _json
     import time as _time
     from loca.agents.gui_backend import GuiBackend
-    from loca.agents.system_windows import SystemWindowsAgent
-    from loca.core.settings_pages import _norm as _norm_page_text, resolve_settings_page
+    from loca.agents.system_windows import SystemWindowsAgent, verify_settings_page_heading
+    from loca.core.settings_pages import accepted_leaf_names, resolve_settings_page
     from loca.utils.consent import ConsentStore
 
     emit = output_fn or print
-    pauser = sleep_fn or _time.sleep
-    clock = mono_fn or _time.monotonic
     store = consent_store if consent_store is not None else ConsentStore()
 
     if not config.brain.screen_control_enabled:
@@ -1015,7 +1015,7 @@ def run_settings_verify_demo(
     win_agent = sys_win_agent if sys_win_agent is not None else SystemWindowsAgent(
         screen_control_enabled=config.brain.screen_control_enabled,
         consent_store=store,
-        gui_backend=None,  # launch only; diagnostic polls below
+        gui_backend=None,  # launch only; diagnostic calls shared verify_fn below
     )
     osp_tool = next(t for t in win_agent.tools() if t.name == "open_settings_page")
     t_total0 = _time.perf_counter()
@@ -1026,80 +1026,74 @@ def run_settings_verify_demo(
         emit(f"RESULT: error:LaunchFailed - {open_res.message}")
         return 1
 
-    want = _norm_page_text(resolved_page.title)
-    start_t = clock()
-    deadline = start_t + 8.0
-    result_str = "window_not_found"
-    saw_window = False
-    saw_headings = False
-    last_seen = ""
     last_fixture: list[dict[str, Any]] = []
-    poll_idx = 0
-    while True:
-        poll_idx += 1
-        elapsed_ms = (clock() - start_t) * 1000.0
-        try:
-            wins = be.find_app_windows("settings", max_results=1) if hasattr(be, "find_app_windows") else []
-        except Exception as exc:
-            result_str = f"error:{type(exc).__name__}"
-            emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=no error={result_str}")
-            break
-        if not wins:
-            emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=no nodes=0")
-        else:
-            saw_window = True
-            w_info, raw_node = wins[0]
-            w_hwnd = int(getattr(w_info, "hwnd", 0) or 0)
-            try:
-                cands, all_ctrls, fixture_nodes, node_count = be.get_top_heading_candidates(w_info, raw_node, top_px=220, limit=10)
-            except Exception as exc:
-                result_str = f"error:{type(exc).__name__}"
-                emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=yes proc={w_info.process_name} top_level={'yes' if w_hwnd > 0 else 'no'} error={result_str}")
-                break
-            last_fixture = fixture_nodes
-            emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=yes proc={w_info.process_name} top_level={'yes' if w_hwnd > 0 else 'no'} nodes={node_count}")
-            emit("CANDIDATE HEADINGS:")
-            for idx, c in enumerate(cands[:10], start=1):
-                nm40 = str(c.name or "")[:40]
-                emit(f"  [{idx}] {c.control_type} {nm40!r} {c.rect} {c.class_name or '-'}")
-            # Mirror CURRENT verification logic without changing it
-            cur_headings = [
-                str(getattr(c, "name", "") or "").strip()
-                for c in (all_ctrls or ())
-                if str(getattr(c, "control_type", "") or "").lower() in ("text", "heading", "listitem")
-                and str(getattr(c, "name", "") or "").strip()
+
+    def _on_poll(info: dict[str, Any]) -> None:
+        nonlocal last_fixture
+        p_num = int(info.get("poll", 0))
+        el_ms = float(info.get("elapsed_ms", 0.0))
+        if not info.get("window"):
+            emit(f"poll {p_num} ({el_ms:.0f}ms): window=no nodes=0 why={info.get('why', '')}")
+            return
+        band_items = list(info.get("band") or ())
+        breadcrumb = list(info.get("breadcrumb") or ())
+        leaf = str(info.get("leaf") or "")
+        accepted = bool(info.get("accepted", False))
+        why = str(info.get("why") or "")
+        emit(
+            f"poll {p_num} ({el_ms:.0f}ms): window=yes proc={info.get('proc', '')} "
+            f"nodes={int(info.get('nodes', 0))}"
+        )
+        band_desc = ", ".join(f"{b['name']!r}(h={b['height']})" for b in band_items) or "(empty)"
+        emit(f"  band: {band_desc}")
+        emit(f"  breadcrumb: {' > '.join(breadcrumb) if breadcrumb else '(empty)'}")
+        emit(f"  leaf: {leaf!r}")
+        emit(f"  decision: {'accepted' if accepted else 'not accepted'} ({why})")
+        if save_target is not None:
+            last_fixture = [
+                {
+                    "id": idx,
+                    "parent": None,
+                    "type": "Text",
+                    "name": b["name"],
+                    "class": "TextBlock",
+                    "aid": "",
+                    "patterns": [],
+                    "state": None,
+                    "rect": list(b["rect"]) if b.get("rect") else [0, 0, 0, 0],
+                    "enabled": True,
+                }
+                for idx, b in enumerate(band_items)
             ]
-            chosen_now = None
-            for h in cur_headings:
-                if _norm_page_text(h) == want:
-                    chosen_now = h
-                    break
-            if chosen_now is None and cur_headings:
-                saw_headings = True
-                chosen_now = cur_headings[-1]
-                last_seen = chosen_now
-            matches_now = bool(chosen_now is not None and _norm_page_text(chosen_now) == want)
-            emit(f"  current_choice={chosen_now!r} matches={matches_now}")
-            if matches_now:
-                result_str = "verified"
-                break
-        if clock() >= deadline:
-            if last_seen:
-                result_str = f"mismatch '{last_seen}'"
-            elif not saw_window:
-                result_str = "window_not_found"
-            elif not saw_headings:
-                result_str = "heading_not_found"
-            else:
-                result_str = "poll_timeout"
-            break
-        pauser(0.5)
+
+    accepted = accepted_leaf_names(resolved_page.title, resolved_page.synonyms, resolved_page.landing)
+    shared_verify = verify_fn or verify_settings_page_heading
+    status, seen = shared_verify(
+        resolved_page.title,
+        accepted_leaves=accepted,
+        screen_control_enabled=config.brain.screen_control_enabled,
+        consent_store=store,
+        gui_backend=be,
+        stop_flag=stop_flag,
+        sleep_fn=sleep_fn,
+        mono_fn=mono_fn,
+        poll_callback=_on_poll,
+    )
 
     if save_target is not None:
         save_target.parent.mkdir(parents=True, exist_ok=True)
         save_target.write_text(_json.dumps(last_fixture, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         emit(f"Saved fixture: {save_target} ({len(last_fixture)} nodes)")
         emit("Review the file before committing: it contains control names from your screen.")
+
+    if status == "verified":
+        result_str = "verified"
+    elif status == "mismatch":
+        result_str = f"the window shows '{seen}' instead"
+    elif status == "stopped":
+        result_str = "stopped"
+    else:
+        result_str = seen
 
     emit(f"RESULT: {result_str}")
     emit(_format_timing_line(
@@ -1109,7 +1103,7 @@ def run_settings_verify_demo(
         total_ms=(_time.perf_counter() - t_total0) * 1000.0,
         omit_unmeasured=True,
     ))
-    return 0 if result_str == "verified" else 1
+    return 0 if status == "verified" else 1
 
 
 def run_gui_dump_control(

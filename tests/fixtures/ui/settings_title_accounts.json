@@ -1,0 +1,12 @@
+[
+  {"id": 0, "parent": null, "type": "Window", "name": "Settings", "class": "ApplicationFrameWindow", "aid": "", "patterns": [], "state": null, "rect": [0, 0, 1920, 1080], "enabled": true},
+  {"id": 1, "parent": 0, "type": "Text", "name": "Settings", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [63, 20, 1687, 40], "enabled": true},
+  {"id": 2, "parent": 0, "type": "Text", "name": "Find a setting", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [676, 11, 1280, 48], "enabled": true},
+  {"id": 3, "parent": 0, "type": "Text", "name": "\ue721", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [654, 22, 672, 40], "enabled": true},
+  {"id": 4, "parent": 0, "type": "Text", "name": "USERNAME", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [110, 85, 205, 109], "enabled": true},
+  {"id": 5, "parent": 0, "type": "Text", "name": "ACCOUNT_TYPE", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [110, 109, 205, 129], "enabled": true},
+  {"id": 6, "parent": 0, "type": "Text", "name": "Home", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [75, 190, 122, 214], "enabled": true},
+  {"id": 7, "parent": 0, "type": "Text", "name": "Accounts", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [525, 68, 673, 115], "enabled": true},
+  {"id": 8, "parent": 0, "type": "Text", "name": "ChevronTextBlock", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [674, 79, 724, 104], "enabled": true},
+  {"id": 9, "parent": 0, "type": "Text", "name": "Your info", "class": "TextBlock", "aid": "", "patterns": [], "state": null, "rect": [725, 68, 868, 115], "enabled": true}
+]

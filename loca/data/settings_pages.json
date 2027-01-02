@@ -26,7 +26,7 @@
   {"slug": "appsfeatures", "title": "Installed apps", "synonyms": ["apps", "apps and features", "uninstall apps"], "source": "memory"},
   {"slug": "defaultapps", "title": "Default apps", "synonyms": ["default browser", "default programs"], "source": "memory"},
   {"slug": "startupapps", "title": "Startup apps", "synonyms": ["startup", "startup programs", "boot apps"], "source": "memory"},
-  {"slug": "yourinfo", "title": "Accounts", "synonyms": ["account", "your info", "user account", "profile"], "source": "memory"},
+  {"slug": "yourinfo", "title": "Accounts", "synonyms": ["account", "your info", "user account", "profile"], "landing": ["Your info"], "source": "memory"},
   {"slug": "emailandaccounts", "title": "Email & accounts", "synonyms": ["email and accounts", "mail accounts"], "source": "memory"},
   {"slug": "signinoptions", "title": "Sign-in options", "synonyms": ["sign in", "pin", "windows hello", "password options"], "source": "memory"},
   {"slug": "dateandtime", "title": "Date & time", "synonyms": ["date and time", "clock", "time zone", "timezone"], "source": "memory"},
