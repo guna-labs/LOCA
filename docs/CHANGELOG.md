@@ -2616,3 +2616,26 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18D: Click reply repair, finish evidence, Explorer class policy, agent stats (2027-01-02)
+
+### Created
+- tests/test_prompt_18d.py :: Added 8 tests covering lenient reply shapes, 2 repair attempts & key/type-only diagnostics, finish evidence verification, sequential step numbering & single finish print, CabinetWClass-only Explorer policy, --agent-stats, --verbose truncation/privacy, and token budgets/main entrypoint
+
+### Modified
+- data/agent_log.jsonl :: Appended by test_entrypoints main() smoke test (gitignored, not committed)
+- data/gui_log.jsonl :: Appended by test_entrypoints main() --act smoke test (gitignored, not committed)
+- docs/DESIGN.md :: Added Prompt 18D design note on reply repair, finish evidence, class-based Explorer policy, and --agent-stats
+- docs/PRIVACY.md :: Documented Explorer shell windows are locked and raw replies/rejection values are never stored
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18D and added Prompt 18D Done row (65 tools / 61 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 18D note on Explorer shell windows, key/type-only diagnostics, and --verbose privacy
+- loca/__main__.py :: Added run_agent_stats(), --agent-stats, --verbose, and single final-block printing
+- loca/agents/gui_backend.py :: Added read-only get_window_class(hwnd) (GetClassNameW on GuiBackend, fake lookup on FakeGuiBackend)
+- loca/core/app_policy.py :: Restricted explorer.exe readability and titles strictly to CabinetWClass
+- loca/core/gui_loop.py :: Added concrete JSON examples (<=520t), shape-lenient parser + string forms + numeric-string IDs, 2 repair attempts, describe_reply_shape(), finish evidence verification, sequential step numbering, --verbose 300-char console output, and status field in agent_log
+- tests/test_prompt_18a.py :: Updated missing-expect toggle and repair_limit assertions for 18D
+- tests/test_prompt_18c.py :: Updated explicit-finish status and single-final-print assertions for 18D
+
+### Deleted
+- none

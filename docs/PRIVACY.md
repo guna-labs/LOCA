@@ -22,6 +22,7 @@ This document describes what LOCA sends to the cloud AI provider, when it sends 
 - Your SQLite history (`data/loca.db`), logs (`logs/loca.log`), or `config/settings.toml`.
 - Screenshots, audio, keystrokes, or blocked-app window contents.
 - Browser tab titles, bookmarks, page text, or control names from browsers (`chrome.exe`, `msedge.exe`, `firefox.exe`, `brave.exe`, `opera.exe`, `vivaldi.exe`) or any app outside `screen_title_apps` (Settings, File Explorer, Notepad, Calculator). Only control names of those four allowed apps may be sent when screen reading / `--agent-demo` is enabled and consented.
+- Explorer shell windows (`Shell_TrayWnd`, `Progman`, `WorkerW`, unknown class) — only `CabinetWClass` is readable. Raw model replies (`--verbose`) and rejection field values are never stored in `data/agent_log.jsonl` or shown in `--agent-stats`.
 - File contents, unless a qualifying tool/read-only action explicitly returns text inside its result while `answer_from_results = true`.
 
 ## What Is Stored Locally

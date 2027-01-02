@@ -1319,12 +1319,74 @@ def _read_line_with_timeout(
     return str(result_box[0] or "")
 
 
+def run_agent_stats(
+    *,
+    log_path: Path | None = None,
+    output_fn: Callable[[str], None] | None = None,
+) -> int:
+    """Read-only summary from data/agent_log.jsonl (never prints goal text)."""
+    import json as _json
+
+    emit = output_fn or print
+    target = Path(log_path) if log_path is not None else (get_project_root() / "data" / "agent_log.jsonl")
+    if not target.exists():
+        emit("no agent tasks yet")
+        return 0
+    rows: list[dict[str, Any]] = []
+    for line in target.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = _json.loads(line)
+            if isinstance(obj, dict):
+                rows.append(obj)
+        except Exception:
+            continue
+    if not rows:
+        emit("no agent tasks yet")
+        return 0
+
+    by_reason: dict[str, int] = {}
+    verified_cnt = 0
+    not_verified_cnt = 0
+    total_calls = 0
+    total_tokens = 0
+    for r in rows:
+        sr = str(r.get("stop_reason") or "unknown")
+        by_reason[sr] = by_reason.get(sr, 0) + 1
+        st_str = str(r.get("status") or "")
+        steps_list = list(r.get("steps") or ())
+        is_ver = ("verified" in st_str and "NOT VERIFIED" not in st_str) or sr == "verified_final" or any(bool(s.get("verified")) for s in steps_list if s.get("kind") in ("toggle", "click", "finish"))
+        if is_ver:
+            verified_cnt += 1
+        else:
+            not_verified_cnt += 1
+        total_calls += int(r.get("model_calls", 0) or 0)
+        total_tokens += int(r.get("estimated_tokens", 0) or 0)
+
+    n = len(rows)
+    emit(f"Agent tasks: {n} | verified={verified_cnt} | not_verified={not_verified_cnt}")
+    emit(f"Mean calls={total_calls / n:.2f} | mean tokens={total_tokens / n:.1f}")
+    emit("By stop reason: " + ", ".join(f"{k}={v}" for k, v in sorted(by_reason.items())))
+    emit("Last 10 tasks:")
+    for r in rows[-10:]:
+        ts = str(r.get("timestamp") or "")[:19]
+        gl = int(r.get("goal_length", 0) or 0)
+        sc = len(list(r.get("steps") or ()))
+        mc = int(r.get("model_calls", 0) or 0)
+        st = str(r.get("status") or r.get("stop_reason") or "")
+        emit(f"  {ts} | goal_len={gl} | steps={sc} | calls={mc} | {st}")
+    return 0
+
+
 def run_agent_demo(
     goal: str,
     config: Settings,
     *,
     act: bool = False,
     print_prompt: bool = False,
+    verbose: bool = False,
     max_steps: int = 6,
     backend: Any | None = None,
     executor: Any | None = None,
@@ -1446,6 +1508,7 @@ def run_agent_demo(
             confirm_fn=_confirm,
             output_fn=emit,
             act=bool(act),
+            verbose=bool(verbose),
             max_steps=max(1, int(max_steps)),
             log_path=log_path,
         )
@@ -1458,7 +1521,7 @@ def run_agent_demo(
             ans = (_read_line_with_timeout("Undo the last task? (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()
             if ans == "yes":
                 undo_last_task(res.undo_stack, ex, be, confirm_fn=_confirm, output_fn=emit)
-        return 0 if res.status in ("finished (verified)", "dry_run") else 1
+        return 0 if (res.status.startswith("finished (verified") or res.status == "dry_run") else 1
     except Exception as exc:
         emit(f"agent demo error: {type(exc).__name__}")
         err_target = error_log_path if error_log_path is not None else (get_project_root() / "data" / "last_agent_error.txt")
@@ -1513,6 +1576,16 @@ def main(lock_path: Any | None = None) -> int:
         default=None,
         metavar="GOAL",
         help="Developer check: run the model-driven GUI loop for GOAL (dry run by default; add --act to execute).",
+    )
+    parser.add_argument(
+        "--agent-stats",
+        action="store_true",
+        help="Show read-only summary statistics from data/agent_log.jsonl (no goal text).",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="With --agent-demo, print each raw model reply truncated to 300 chars (never logged).",
     )
     parser.add_argument(
         "--print-prompt",
@@ -1748,12 +1821,16 @@ def main(lock_path: Any | None = None) -> int:
                 print(f"Saved screen dump to {out_path}")
             return 0
 
+        if args.agent_stats:
+            return run_agent_stats()
+
         if args.agent_demo is not None:
             return run_agent_demo(
                 args.agent_demo,
                 config,
                 act=bool(args.act),
                 print_prompt=bool(args.print_prompt),
+                verbose=bool(args.verbose),
                 max_steps=int(args.max_steps),
             )
 

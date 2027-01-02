@@ -207,9 +207,9 @@ def test_auto_observe_two_calls_verified_and_unverified_honest_status(tmp_path: 
         log_path=tmp_path / "agent_log3.jsonl",
         output_fn=lines3.append,
     )
-    assert res3.status == "finished (NOT VERIFIED)"
-    assert any("Model says: All done" in ln for ln in lines3)
-    assert any("LOCA observed: 'Turn on now' -> 'Turn off now'" in ln for ln in lines3)
+    assert res3.status == "finished (NOT VERIFIED: no evidence)"
+    assert res3.answer == "All done"
+    assert res3.last_effect == "'Turn on now' -> 'Turn off now'"
 
 
 def test_effect_report_cases() -> None:

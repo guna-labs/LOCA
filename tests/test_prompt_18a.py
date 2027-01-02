@@ -117,11 +117,13 @@ def test_schema_validation_and_repeated_failure_give_up(tmp_path: Path) -> None:
     assert parse_model_action('{"actions":[]}', valid_ids=valid_ids, window_count=1)[0] is None
     assert parse_model_action('{"action":"rm_rf"}', valid_ids=valid_ids, window_count=1)[0] is None
     assert parse_model_action('{"action":"toggle","id":999,"expect":"ON"}', valid_ids=valid_ids, window_count=1)[0] is None
-    assert parse_model_action('{"action":"toggle","id":1}', valid_ids=valid_ids, window_count=1)[0] is None
+    # Missing expect on toggle is accepted as NONE (unverified) in 18D
+    t_none, t_err = parse_model_action('{"action":"toggle","id":1}', valid_ids=valid_ids, window_count=1)
+    assert t_err is None and t_none["expect"] == "NONE"
 
-    # Two identical invalid replies -> gave_up
+    # Three invalid replies exceed 2 repair attempts -> gave_up
     be = FakeGuiBackend.from_fixture(FIXTURES_DIR / "display_night_light.json")
-    prov = _ScriptedProvider(["not json", "not json", '{"action":"finish","answer":"never"}'])
+    prov = _ScriptedProvider(["not json", "not json", "not json", '{"action":"finish","answer":"never"}'])
     res = run_gui_loop(
         "flip switch",
         backend=be,
@@ -132,8 +134,8 @@ def test_schema_validation_and_repeated_failure_give_up(tmp_path: Path) -> None:
         output_fn=lambda _s: None,
     )
     assert res.status == "gave_up"
-    assert res.stop_reason == "repeated_failure"
-    assert prov.calls == 2
+    assert res.stop_reason == "repair_limit"
+    assert prov.calls == 3
 
 
 def test_reactive_fixture_toggle_verified_in_one_call(tmp_path: Path) -> None:

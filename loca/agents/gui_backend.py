@@ -2255,6 +2255,17 @@ class GuiBackend:
         self.last_read_count = reads
         return True, names
 
+    def get_window_class(self, hwnd: int) -> str:
+        """Read-only Win32 GetClassNameW lookup for a top-level HWND."""
+        if not hwnd or int(hwnd) <= 0:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(256)
+            n = ctypes.windll.user32.GetClassNameW(wintypes.HWND(int(hwnd)), buf, 256)
+            return str(buf.value or "") if n > 0 else ""
+        except Exception:
+            return ""
+
     def is_window_handle_alive(self, win_info: WindowInfo | None) -> bool:
         """Fast check that a cached WindowInfo HWND is still alive and belongs to the same PID."""
         if win_info is None:
@@ -3127,6 +3138,13 @@ class FakeGuiBackend:
         self.last_read_count = reads
         self.reread_calls = int(getattr(self, "reread_calls", 0)) + 1
         return True, names
+
+    def get_window_class(self, hwnd: int) -> str:
+        pool = self.windows if self.windows else [self.active_window]
+        for w in pool:
+            if int(getattr(w, "hwnd", 0) or 0) == int(hwnd or 0):
+                return str(getattr(w, "window_class", "") or "")
+        return ""
 
     def is_window_handle_alive(self, win_info: WindowInfo | None) -> bool:
         if win_info is None:

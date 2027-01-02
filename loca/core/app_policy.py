@@ -70,6 +70,12 @@ def can_list(process: str, *, blocked_apps: Iterable[str] | None = None) -> bool
     return not _is_blocked(process, blocked_apps=blocked_apps)
 
 
+def is_explorer(process: str) -> bool:
+    p = _norm_proc(process)
+    stem = _proc_stem(process)
+    return p == "explorer.exe" or stem == "explorer"
+
+
 def can_title(
     process: str,
     title: str = "",
@@ -77,9 +83,11 @@ def can_title(
     *,
     title_apps: Iterable[str] = DEFAULT_SCREEN_TITLE_APPS,
 ) -> bool:
-    """Returns True only for title-allowed apps (never browsers)."""
+    """Returns True only for title-allowed apps (never browsers; explorer only for CabinetWClass)."""
     if is_browser(process):
         return False
+    if is_explorer(process):
+        return str(window_class or "").strip().lower() == "cabinetwclass"
     p = _norm_proc(process)
     title_l = str(title or "").strip().lower()
     allowed_set = {str(a or "").strip().lower() for a in title_apps if str(a or "").strip()}
@@ -104,9 +112,11 @@ def can_read_for_agent(
     title_apps: Iterable[str] = DEFAULT_SCREEN_TITLE_APPS,
     blocked_apps: Iterable[str] | None = None,
 ) -> bool:
-    """Only non-blocked, non-browser, title-allowed apps may be read or acted on by the agent loop."""
+    """Only non-blocked, non-browser, title-allowed apps may be read/acted on (explorer: CabinetWClass only)."""
     if _is_blocked(process, blocked_apps=blocked_apps):
         return False
     if is_browser(process):
         return False
+    if is_explorer(process):
+        return str(window_class or "").strip().lower() == "cabinetwclass"
     return can_title(process, title, window_class, title_apps=title_apps)
