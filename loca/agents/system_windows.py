@@ -5,11 +5,14 @@ utilities and Settings pages using the immutable launcher table.
 Built in Prompt 5C.
 """
 
+import logging
 from typing import Any, Callable
 
 from loca.agents.launcher import LaunchError, TARGETS, launch, launch_settings_uri, validate_settings_slug
 from loca.core.models import Agent, Level, ParamSpec, Result, ToolSpec
 from loca.core.settings_pages import _norm as _norm_page_text, resolve_settings_page
+
+logger = logging.getLogger("loca")
 
 # Phrase templates for each of the 12 launcher targets
 TARGET_PHRASES: dict[str, tuple[str, ...]] = {
@@ -110,29 +113,35 @@ class SystemWindowsAgent(Agent):
     def _verify_settings_heading(self, expected_title: str) -> tuple[str, str]:
         """Polls up to 6s with light enumeration to verify the Settings page heading/breadcrumb.
 
-        Returns ("verified" | "mismatch" | "unverified", seen_heading).
+        Returns ("verified", heading), ("mismatch", seen_heading), or ("unverified", reason_code).
         """
         import time as _time
 
-        if not self._screen_control_enabled or self._gui_backend is None:
-            return "unverified", ""
+        if not self._screen_control_enabled:
+            return "unverified", "screen_reading_disabled"
+        if self._gui_backend is None:
+            return "unverified", "gui_backend_unavailable"
         has_consent = False
         try:
             has_consent = bool(self._consent_store is not None and self._consent_store.has_screen_consent())
-        except Exception:
-            has_consent = False
+        except Exception as exc:
+            logger.debug("Settings consent check failed", exc_info=True)
+            return "unverified", f"error:{type(exc).__name__}"
         if not has_consent:
-            return "unverified", ""
+            return "unverified", "no_screen_consent"
 
         pauser = self._sleep_fn or _time.sleep
         clock = self._mono_fn or _time.monotonic
         want = _norm_page_text(expected_title)
         deadline = clock() + 6.0
         last_seen = ""
+        saw_window = False
+        saw_headings = False
         while True:
             try:
                 wins = self._gui_backend.find_app_windows("settings", max_results=1) if hasattr(self._gui_backend, "find_app_windows") else []
                 if wins:
+                    saw_window = True
                     w_info, raw_node = wins[0]
                     try:
                         _sid, ctrls = self._gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
@@ -148,15 +157,21 @@ class SystemWindowsAgent(Agent):
                         if _norm_page_text(h) == want:
                             return "verified", h
                     if headings:
+                        saw_headings = True
                         last_seen = headings[-1]
-            except Exception:
-                return "unverified", ""
+            except Exception as exc:
+                logger.debug("Settings heading verification failed", exc_info=True)
+                return "unverified", f"error:{type(exc).__name__}"
             if clock() >= deadline:
                 break
             pauser(0.3)
         if last_seen:
             return "mismatch", last_seen
-        return "unverified", ""
+        if not saw_window:
+            return "unverified", "window_not_found"
+        if not saw_headings:
+            return "unverified", "heading_not_found"
+        return "unverified", "poll_timeout"
 
     def tools(self) -> list[ToolSpec]:
         """Generates the 12 fixed launcher tools in a loop from TARGETS."""
@@ -230,11 +245,11 @@ class SystemWindowsAgent(Agent):
                     )
                 return Result(
                     ok=True,
-                    message=f"Requested '{res.title}' settings (could not verify)",
+                    message=f"Requested '{res.title}' settings (could not verify: {seen})",
                     verified=False,
                     needs_device_check=True,
                     tool="open_settings_page",
-                    data={"slug": clean_slug, "title": res.title, "verified": False},
+                    data={"slug": clean_slug, "title": res.title, "verified": False, "reason": seen},
                 )
             except LaunchError as e:
                 return Result(ok=False, message=str(e), tool="open_settings_page")

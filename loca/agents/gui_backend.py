@@ -2144,6 +2144,117 @@ class GuiBackend:
 
         return self._run_in_uia_context(_do)
 
+    def get_top_heading_candidates(
+        self,
+        win_info: WindowInfo,
+        raw_node: Any,
+        *,
+        top_px: int = 220,
+        limit: int = 10,
+    ) -> tuple[list[ControlInfo], list[ControlInfo], list[dict[str, Any]], int]:
+        """Read-only light helper returning top-220px Text/Header candidates, all controls, fixture nodes, and node count."""
+        import time as _time
+
+        t0 = _time.perf_counter()
+        enum_items = enumerate_controls(
+            raw_node,
+            max_depth=DEFAULT_ENUMERATE_MAX_DEPTH,
+            max_nodes=DEFAULT_ENUMERATE_MAX_NODES,
+            uia_mod=self._uia,
+            light=True,
+        )
+        self.last_enum_ms = (_time.perf_counter() - t0) * 1000.0
+        self.last_node_count = len(enum_items)
+
+        win_top = 0
+        if enum_items:
+            wr = enum_items[0].get("rect")
+            if isinstance(wr, tuple) and len(wr) == 4:
+                win_top = int(wr[1])
+
+        all_ctrls: list[ControlInfo] = []
+        cand_indices: list[int] = []
+        children_by_idx: dict[int, list[int]] = {}
+        skip_types = {"edit", "document", "password"}
+
+        for idx, item in enumerate(enum_items):
+            p_idx = int(item.get("parent_idx", -1))
+            if p_idx >= 0:
+                children_by_idx.setdefault(p_idx, []).append(idx)
+            if idx == 0:
+                continue
+            ct = str(item.get("control_type") or "")
+            ct_low = ct.lower()
+            if ct_low in skip_types or "password" in ct_low or bool(item.get("is_password", False)):
+                continue
+            nm = str(item.get("name") or "").strip()
+            rect_t = item.get("rect")
+            ci = ControlInfo(
+                control_type=ct,
+                name=nm,
+                enabled=bool(item.get("enabled", True)),
+                ctrl_id=len(all_ctrls) + 1,
+                rect=rect_t if isinstance(rect_t, tuple) and len(rect_t) == 4 else None,
+                automation_id=str(item.get("automation_id") or ""),
+                class_name=str(item.get("class_name") or ""),
+            )
+            all_ctrls.append(ci)
+            if ct_low in ("text", "header", "heading") and nm and isinstance(rect_t, tuple) and len(rect_t) == 4:
+                if win_top <= int(rect_t[1]) <= (win_top + int(top_px)):
+                    cand_indices.append(idx)
+
+        def _sort_key(e_idx: int) -> tuple[int, int]:
+            rt = enum_items[e_idx].get("rect") or (0, 0, 0, 0)
+            return (int(rt[1]), int(rt[0]))
+
+        cand_indices.sort(key=_sort_key)
+        chosen_cand_indices = cand_indices[: max(1, int(limit))]
+        candidates: list[ControlInfo] = []
+        for pos_i, e_idx in enumerate(chosen_cand_indices, start=1):
+            it = enum_items[e_idx]
+            candidates.append(ControlInfo(
+                control_type=str(it.get("control_type") or ""),
+                name=str(it.get("name") or "").strip(),
+                enabled=bool(it.get("enabled", True)),
+                ctrl_id=pos_i,
+                rect=it.get("rect"),
+                automation_id=str(it.get("automation_id") or ""),
+                class_name=str(it.get("class_name") or ""),
+            ))
+
+        keep: set[int] = set()
+        for e_idx in chosen_cand_indices:
+            keep.add(e_idx)
+            p_idx = int(enum_items[e_idx].get("parent_idx", -1))
+            if p_idx > 0:
+                keep.add(p_idx)
+            for ch_idx in children_by_idx.get(e_idx, []):
+                keep.add(ch_idx)
+        keep_sorted = sorted(keep)
+        idx_to_fid = {e_idx: fid for fid, e_idx in enumerate(keep_sorted)}
+        fixture_nodes: list[dict[str, Any]] = []
+        for e_idx in keep_sorted:
+            it = enum_items[e_idx]
+            ct_low = str(it.get("control_type") or "").lower()
+            if ct_low in skip_types or "password" in ct_low or bool(item.get("is_password", False)):
+                continue
+            rt = it.get("rect")
+            r_list = [int(rt[0]), int(rt[1]), int(rt[2]), int(rt[3])] if isinstance(rt, tuple) and len(rt) == 4 else [0, 0, 0, 0]
+            p_fid = idx_to_fid.get(int(it.get("parent_idx", -1)))
+            fixture_nodes.append({
+                "id": idx_to_fid[e_idx],
+                "parent": p_fid,
+                "type": str(it.get("control_type") or ""),
+                "name": str(it.get("name") or ""),
+                "class": str(it.get("class_name") or ""),
+                "aid": str(it.get("automation_id") or ""),
+                "patterns": [],
+                "state": None,
+                "rect": r_list,
+                "enabled": bool(it.get("enabled", True)),
+            })
+        return candidates, all_ctrls, fixture_nodes, len(enum_items)
+
     def dump_app_controls(
         self,
         app_query: str,
@@ -2693,6 +2804,64 @@ class FakeGuiBackend:
         self.last_probe_controls = 0
         self.last_probe_calls = 0
         return self.current_snapshot_id, list(self.controls.values())
+
+    def get_top_heading_candidates(
+        self,
+        win_info: WindowInfo,
+        raw_node: Any,
+        *,
+        top_px: int = 220,
+        limit: int = 10,
+    ) -> tuple[list[ControlInfo], list[ControlInfo], list[dict[str, Any]], int]:
+        skip_types = {"edit", "document", "password"}
+        all_ctrls = [
+            c for c in self.controls.values()
+            if c.control_type.lower() not in skip_types
+            and "password" not in c.control_type.lower()
+            and not bool(getattr(c, "is_password", False))
+        ]
+        cands = [
+            c for c in all_ctrls
+            if c.control_type.lower() in ("text", "header", "heading")
+            and str(c.name or "").strip()
+            and c.rect is not None
+            and 0 <= int(c.rect[1]) <= int(top_px)
+        ]
+        cands.sort(key=lambda c: (int(c.rect[1]), int(c.rect[0])) if c.rect else (0, 0))
+        chosen = cands[: max(1, int(limit))]
+        pmap = getattr(self, "fixture_parent_map", {})
+        cmap = getattr(self, "fixture_children_map", {})
+        keep_ids: set[int] = set()
+        for c in chosen:
+            if c.ctrl_id is None:
+                continue
+            keep_ids.add(c.ctrl_id)
+            p_id = pmap.get(c.ctrl_id)
+            if p_id is not None:
+                keep_ids.add(p_id)
+            for ch_id in cmap.get(c.ctrl_id, []):
+                keep_ids.add(ch_id)
+        keep_sorted = sorted(keep_ids)
+        id_to_fid = {cid: fid for fid, cid in enumerate(keep_sorted)}
+        fixture_nodes: list[dict[str, Any]] = []
+        for cid in keep_sorted:
+            c = self.controls.get(cid)
+            if c is None or c.control_type.lower() in skip_types:
+                continue
+            rt = c.rect or (0, 0, 0, 0)
+            fixture_nodes.append({
+                "id": id_to_fid[cid],
+                "parent": id_to_fid.get(pmap.get(cid)),
+                "type": c.control_type,
+                "name": c.name,
+                "class": c.class_name,
+                "aid": c.automation_id,
+                "patterns": list(c.patterns),
+                "state": c.toggle_state,
+                "rect": [int(rt[0]), int(rt[1]), int(rt[2]), int(rt[3])],
+                "enabled": bool(c.enabled),
+            })
+        return chosen, all_ctrls, fixture_nodes, len(self.controls)
 
     def read_window(self, title_contains: str, goal: str = "") -> ReadWindowResult:
         self.current_snapshot_id += 1

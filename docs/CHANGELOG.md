@@ -2477,3 +2477,20 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17E: Verification reason codes and Settings heading diagnostic (2027-01-02)
+
+### Created
+- tests/test_prompt_17e.py :: Added 12 tests covering all verification reason codes, zero exception-message leak, verified/mismatch handling, --settings-verify-demo gates/output/no-input, and --save confinement and fixture format
+
+### Modified
+- data/brain_usage.json :: Touched during full pytest run (not edited by agent, not committed to git; flagged in report)
+- docs/DESIGN.md :: Added Prompt 17E design note on verification reason codes and --settings-verify-demo
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17E and added Prompt 17E Done row (65 tools / 61 declared unchanged)
+- loca/__main__.py :: Added read-only run_settings_verify_demo() and --settings-verify-demo CLI dispatch
+- loca/agents/gui_backend.py :: Added read-only get_top_heading_candidates(top_px=220, limit=10) on GuiBackend and FakeGuiBackend, and skipped is_password controls
+- loca/agents/system_windows.py :: Added explicit reason codes and DEBUG traceback logging (no message leak) to _verify_settings_heading() and _open_settings_page()
+
+### Deleted
+- none

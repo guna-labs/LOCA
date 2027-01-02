@@ -958,6 +958,160 @@ def run_gui_demo_toggle(
     return ret_rc
 
 
+def run_settings_verify_demo(
+    page_query: str,
+    config: Settings,
+    *,
+    save_path: str | None = None,
+    sys_win_agent: Any | None = None,
+    backend: Any | None = None,
+    consent_store: Any | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    mono_fn: Callable[[], float] | None = None,
+) -> int:
+    """Read-only diagnostic showing top-220px Settings heading candidates and current verification choice."""
+    import json as _json
+    import time as _time
+    from loca.agents.gui_backend import GuiBackend
+    from loca.agents.system_windows import SystemWindowsAgent
+    from loca.core.settings_pages import _norm as _norm_page_text, resolve_settings_page
+    from loca.utils.consent import ConsentStore
+
+    emit = output_fn or print
+    pauser = sleep_fn or _time.sleep
+    clock = mono_fn or _time.monotonic
+    store = consent_store if consent_store is not None else ConsentStore()
+
+    if not config.brain.screen_control_enabled:
+        emit("Cannot run --settings-verify-demo: screen_reading_disabled")
+        return 1
+    if not store.has_screen_consent():
+        emit("Cannot run --settings-verify-demo: no_screen_consent")
+        return 1
+
+    save_target: Path | None = None
+    if save_path is not None and str(save_path).strip():
+        proj_root = get_project_root().resolve()
+        allowed_dir = (proj_root / "tests" / "fixtures" / "ui").resolve()
+        cand = Path(save_path)
+        resolved = cand.resolve() if cand.is_absolute() else (proj_root / cand).resolve()
+        try:
+            resolved.relative_to(allowed_dir)
+        except ValueError:
+            emit(f"Refused: --save path must be under tests\\fixtures\\ui\\ (got '{save_path}').")
+            return 1
+        save_target = resolved
+
+    resolved_page = resolve_settings_page(page_query)
+    if not resolved_page.ok or not resolved_page.slug or not resolved_page.title:
+        emit(f"FAIL: {resolved_page.error or f'Could not resolve {page_query!r}'}")
+        return 1
+
+    be = backend if backend is not None else GuiBackend(
+        title_apps=config.brain.screen_title_apps,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    win_agent = sys_win_agent if sys_win_agent is not None else SystemWindowsAgent(
+        screen_control_enabled=config.brain.screen_control_enabled,
+        consent_store=store,
+        gui_backend=None,  # launch only; diagnostic polls below
+    )
+    osp_tool = next(t for t in win_agent.tools() if t.name == "open_settings_page")
+    t_total0 = _time.perf_counter()
+    t_op0 = _time.perf_counter()
+    open_res = osp_tool.handler(page=resolved_page.slug)
+    open_page_ms = (_time.perf_counter() - t_op0) * 1000.0
+    if not open_res.ok:
+        emit(f"RESULT: error:LaunchFailed - {open_res.message}")
+        return 1
+
+    want = _norm_page_text(resolved_page.title)
+    start_t = clock()
+    deadline = start_t + 8.0
+    result_str = "window_not_found"
+    saw_window = False
+    saw_headings = False
+    last_seen = ""
+    last_fixture: list[dict[str, Any]] = []
+    poll_idx = 0
+    while True:
+        poll_idx += 1
+        elapsed_ms = (clock() - start_t) * 1000.0
+        try:
+            wins = be.find_app_windows("settings", max_results=1) if hasattr(be, "find_app_windows") else []
+        except Exception as exc:
+            result_str = f"error:{type(exc).__name__}"
+            emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=no error={result_str}")
+            break
+        if not wins:
+            emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=no nodes=0")
+        else:
+            saw_window = True
+            w_info, raw_node = wins[0]
+            w_hwnd = int(getattr(w_info, "hwnd", 0) or 0)
+            try:
+                cands, all_ctrls, fixture_nodes, node_count = be.get_top_heading_candidates(w_info, raw_node, top_px=220, limit=10)
+            except Exception as exc:
+                result_str = f"error:{type(exc).__name__}"
+                emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=yes proc={w_info.process_name} top_level={'yes' if w_hwnd > 0 else 'no'} error={result_str}")
+                break
+            last_fixture = fixture_nodes
+            emit(f"poll {poll_idx} ({elapsed_ms:.0f}ms): window=yes proc={w_info.process_name} top_level={'yes' if w_hwnd > 0 else 'no'} nodes={node_count}")
+            emit("CANDIDATE HEADINGS:")
+            for idx, c in enumerate(cands[:10], start=1):
+                nm40 = str(c.name or "")[:40]
+                emit(f"  [{idx}] {c.control_type} {nm40!r} {c.rect} {c.class_name or '-'}")
+            # Mirror CURRENT verification logic without changing it
+            cur_headings = [
+                str(getattr(c, "name", "") or "").strip()
+                for c in (all_ctrls or ())
+                if str(getattr(c, "control_type", "") or "").lower() in ("text", "heading", "listitem")
+                and str(getattr(c, "name", "") or "").strip()
+            ]
+            chosen_now = None
+            for h in cur_headings:
+                if _norm_page_text(h) == want:
+                    chosen_now = h
+                    break
+            if chosen_now is None and cur_headings:
+                saw_headings = True
+                chosen_now = cur_headings[-1]
+                last_seen = chosen_now
+            matches_now = bool(chosen_now is not None and _norm_page_text(chosen_now) == want)
+            emit(f"  current_choice={chosen_now!r} matches={matches_now}")
+            if matches_now:
+                result_str = "verified"
+                break
+        if clock() >= deadline:
+            if last_seen:
+                result_str = f"mismatch '{last_seen}'"
+            elif not saw_window:
+                result_str = "window_not_found"
+            elif not saw_headings:
+                result_str = "heading_not_found"
+            else:
+                result_str = "poll_timeout"
+            break
+        pauser(0.5)
+
+    if save_target is not None:
+        save_target.parent.mkdir(parents=True, exist_ok=True)
+        save_target.write_text(_json.dumps(last_fixture, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        emit(f"Saved fixture: {save_target} ({len(last_fixture)} nodes)")
+        emit("Review the file before committing: it contains control names from your screen.")
+
+    emit(f"RESULT: {result_str}")
+    emit(_format_timing_line(
+        open_page_ms=open_page_ms,
+        enum_ms=float(getattr(be, "last_enum_ms", 0.0) or 0.0),
+        nodes=int(getattr(be, "last_node_count", 0) or 0),
+        total_ms=(_time.perf_counter() - t_total0) * 1000.0,
+        omit_unmeasured=True,
+    ))
+    return 0 if result_str == "verified" else 1
+
+
 def run_gui_dump_control(
     app_query: str,
     config: Settings,
@@ -1194,6 +1348,12 @@ def main(lock_path: Any | None = None) -> int:
         help="Developer desktop check: open FOLDER's parent in Explorer, right-click it, list menu items with gate decisions, press Esc.",
     )
     parser.add_argument(
+        "--settings-verify-demo",
+        default=None,
+        metavar="PAGE",
+        help="Read-only diagnostic: open Settings PAGE, print top-220px heading candidates per poll, and report RESULT.",
+    )
+    parser.add_argument(
         "--gui-dump-control",
         default=None,
         metavar="APP",
@@ -1362,7 +1522,10 @@ def main(lock_path: Any | None = None) -> int:
                 print(f"Saved screen dump to {out_path}")
             return 0
 
-        if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None:
+        if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None or args.settings_verify_demo is not None:
+            if args.settings_verify_demo is not None:
+                save_arg = args.save if (args.save and args.save != "__DEFAULT_SCREEN_SAVE__") else None
+                return run_settings_verify_demo(args.settings_verify_demo, config, save_path=save_arg)
             if args.gui_demo:
                 return run_gui_demo(config, keys_only=args.keys_only, text_input_method=args.method, confirm_visual=True)
             if args.gui_demo_toggle is not None:
