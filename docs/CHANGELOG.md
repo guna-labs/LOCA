@@ -2575,3 +2575,21 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18B: Agent demo config fix, entry-point smoke tests, --print-prompt (2027-01-02)
+
+### Created
+- data/last_agent_error.txt :: Created during initial test_entrypoints run when _read_line_with_timeout raised NameError (gitignored, not committed)
+- tests/test_entrypoints.py :: Added 6 entry-point smoke tests using real load_config() from config/settings.example.toml through main(), covering dry run, --act, --print-prompt, consent refusal, unavailable provider, SECRET isolation, and shared-factory check
+
+### Modified
+- data/agent_log.jsonl :: Appended by test_entrypoints main() smoke test (gitignored, not committed)
+- data/gui_log.jsonl :: Appended by test_entrypoints main() --act smoke test (gitignored, not committed)
+- docs/DESIGN.md :: Added Prompt 18B design note on shared build_provider_and_quota() factory, entry-point smoke tests, and --print-prompt
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18B and added Prompt 18B Done row (65 tools / 61 declared unchanged)
+- loca/__main__.py :: Wired build_app() and run_agent_demo() to build_provider_and_quota(); added _read_line_with_timeout(), fixed ensure_gui_consent_cli() call signature/return, added --print-prompt flag, and safe error handling writing data/last_agent_error.txt
+- loca/core/quota.py :: Added shared build_provider_and_quota(settings) factory reading provider/model/limits/key from brain.providers and provider_keys
+
+### Deleted
+- none

@@ -444,3 +444,42 @@ class QuotaGuard:
             if not msg or "Try again in about " not in msg:
                 return False, msg
         return False, msg
+
+
+def build_provider_and_quota(
+    settings: Any,
+    *,
+    usage_file: Path | None = None,
+) -> tuple[Any | None, QuotaGuard]:
+    """Single shared factory building (provider, QuotaGuard) from Settings for BOTH brain and --agent-demo.
+
+    Reads limits, model, base_url, and key strictly from settings.brain.providers[provider] and settings.provider_keys.
+    """
+    brain_cfg = getattr(settings, "brain", None)
+    provider_name = str(getattr(brain_cfg, "provider", "groq") or "groq").strip().lower()
+    providers_map = getattr(brain_cfg, "providers", None) or {}
+    prov_cfg = providers_map.get(provider_name) if hasattr(providers_map, "get") else None
+    keys_map = getattr(settings, "provider_keys", None) or {}
+    api_key_val = keys_map.get(provider_name) if hasattr(keys_map, "get") else None
+    timeout_s = float(getattr(brain_cfg, "timeout_seconds", 15.0) or 15.0)
+
+    provider = None
+    if prov_cfg is not None:
+        from loca.core.llm_client import build_provider
+
+        provider = build_provider(
+            provider_name,
+            api_key=api_key_val or "",
+            model=prov_cfg.model,
+            base_url=prov_cfg.base_url,
+            timeout_seconds=timeout_s,
+        )
+
+    quota_guard = QuotaGuard(
+        max_calls_per_minute=prov_cfg.max_calls_per_minute if prov_cfg else 8,
+        max_calls_per_day=prov_cfg.max_calls_per_day if prov_cfg else 150,
+        max_tokens_per_minute=prov_cfg.max_tokens_per_minute if prov_cfg else 7500,
+        max_tokens_per_day=prov_cfg.max_tokens_per_day if prov_cfg else 190000,
+        usage_file=usage_file,
+    )
+    return provider, quota_guard

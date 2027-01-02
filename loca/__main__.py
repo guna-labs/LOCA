@@ -172,26 +172,9 @@ def build_app(
     policy = PermissionPolicy(confirm_controlled=confirm_controlled)
 
     if brain is None:
-        groq_cfg = settings.brain.providers.get("groq") if (hasattr(settings, "brain") and hasattr(settings.brain, "providers")) else None
-        groq_key = settings.provider_keys.get("groq") if hasattr(settings, "provider_keys") else None
-        provider = None
-        if groq_cfg is not None:
-            from loca.core.llm_client import build_provider
+        from loca.core.quota import build_provider_and_quota
 
-            provider_name = settings.brain.provider if hasattr(settings.brain, "provider") else "groq"
-            provider = build_provider(
-                provider_name,
-                api_key=groq_key or "",
-                model=groq_cfg.model,
-                base_url=groq_cfg.base_url,
-                timeout_seconds=settings.brain.timeout_seconds,
-            )
-        quota_guard = QuotaGuard(
-            max_calls_per_minute=groq_cfg.max_calls_per_minute if groq_cfg else 8,
-            max_calls_per_day=groq_cfg.max_calls_per_day if groq_cfg else 150,
-            max_tokens_per_minute=groq_cfg.max_tokens_per_minute if groq_cfg else 7500,
-            max_tokens_per_day=groq_cfg.max_tokens_per_day if groq_cfg else 190000,
-        )
+        provider, quota_guard = build_provider_and_quota(settings)
         brain_enabled = settings.brain.enabled if hasattr(settings, "brain") else False
         lane_enabled = bool(brain_enabled and (lane_cfg.enabled if lane_cfg else True))
         brain = Brain(
@@ -1309,11 +1292,39 @@ def run_gui_dump_menu(
     return 0
 
 
+def _read_line_with_timeout(
+    prompt: str,
+    *,
+    timeout_seconds: float = 30.0,
+    input_fn: Callable[[str], str] | None = None,
+) -> str:
+    """Reads one line from stdin (or injectable input_fn) with a daemon-thread timeout (no msvcrt)."""
+    import threading
+
+    reader = input_fn or input
+    result_box: list[str] = []
+    err_box: list[BaseException] = []
+
+    def _read() -> None:
+        try:
+            result_box.append(reader(prompt))
+        except BaseException as exc:
+            err_box.append(exc)
+
+    th = threading.Thread(target=_read, name="AgentDemoInput", daemon=True)
+    th.start()
+    th.join(timeout=max(0.0, float(timeout_seconds)))
+    if th.is_alive() or err_box or not result_box:
+        return ""
+    return str(result_box[0] or "")
+
+
 def run_agent_demo(
     goal: str,
     config: Settings,
     *,
     act: bool = False,
+    print_prompt: bool = False,
     max_steps: int = 6,
     backend: Any | None = None,
     executor: Any | None = None,
@@ -1323,102 +1334,145 @@ def run_agent_demo(
     output_fn: Callable[[str], None] | None = None,
     input_fn: Callable[[str], str] | None = None,
     log_path: Path | None = None,
+    error_log_path: Path | None = None,
 ) -> int:
-    """Dev command: run the model-driven GUI task loop (dry run by default; --act executes actions)."""
+    """Dev command: run the model-driven GUI task loop (dry run by default; --act executes; --print-prompt prints first request)."""
     from loca.agents.gui_actions import GuiActionExecutor
-    from loca.agents.gui_backend import GuiBackend
-    from loca.agents.system_windows import SystemWindowsAgent
-    from loca.core.gui_loop import run_gui_loop, undo_last_task
-    from loca.core.llm_client import build_provider
-    from loca.core.quota import QuotaGuard
+    from loca.agents.gui_backend import GuiBackend, extract_settings_title_row
+    from loca.agents.system_windows import SystemWindowsAgent, _format_safe_traceback
+    from loca.core.gui_loop import GUI_LOOP_SYSTEM_INSTRUCTION, build_observation, run_gui_loop, undo_last_task
+    from loca.core.quota import build_provider_and_quota
     from loca.safety.stop import StopFlag
     from loca.utils.consent import ConsentStore
 
     emit = output_fn or print
     store = consent_store if consent_store is not None else ConsentStore()
 
-    if not config.brain.screen_control_enabled:
-        emit("Cannot run --agent-demo: screen_reading_disabled")
-        return 1
-    if not store.has_screen_consent():
-        emit("Cannot run --agent-demo: no_screen_consent")
-        return 1
-    if act:
-        if not config.brain.gui_actions_enabled:
-            emit("Cannot run --agent-demo --act: gui_actions_disabled")
+    try:
+        if not config.brain.screen_control_enabled:
+            emit("Cannot run --agent-demo: screen_reading_disabled")
             return 1
-        if not store.has_gui_consent():
-            if not ensure_gui_consent_cli(store, input_fn=input_fn, output_fn=emit):
+        if not store.has_screen_consent():
+            emit("Cannot run --agent-demo: no_screen_consent")
+            return 1
+        if act and not print_prompt:
+            if not config.brain.gui_actions_enabled:
+                emit("Cannot run --agent-demo --act: gui_actions_disabled")
                 return 1
+            if not store.has_gui_consent():
+                ok_c, rc_c = ensure_gui_consent_cli(
+                    store,
+                    gui_actions_enabled=bool(config.brain.gui_actions_enabled),
+                    input_fn=input_fn,
+                    output_fn=emit,
+                )
+                if not ok_c:
+                    return rc_c
 
-    be = backend if backend is not None else GuiBackend(
-        title_apps=config.brain.screen_title_apps,
-        blocked_apps=config.brain.screen_blocked_apps,
-    )
-    sf = StopFlag()
-    ex = executor if executor is not None else GuiActionExecutor(
-        be,
-        gui_actions_enabled=bool(act and config.brain.gui_actions_enabled),
-        gui_input_mode=config.brain.gui_input_mode,
-        consent_store=store,
-        stop_flag=sf,
-        output_fn=emit,
-        blocked_apps=config.brain.screen_blocked_apps,
-    )
-    groq_cfg = config.brain.providers.get("groq") if hasattr(config.brain, "providers") else None
-    groq_key = config.provider_keys.get("groq") if hasattr(config, "provider_keys") else ""
-    qg = quota_guard if quota_guard is not None else QuotaGuard(
-        max_calls_per_minute=groq_cfg.max_calls_per_minute if groq_cfg else 8,
-        max_calls_per_day=groq_cfg.max_calls_per_day if groq_cfg else 150,
-        max_tokens_per_minute=groq_cfg.max_tokens_per_minute if groq_cfg else 7500,
-        max_tokens_per_day=groq_cfg.max_tokens_per_day if groq_cfg else 190000,
-    )
-    if provider is not None:
-        prov = provider
-    else:
-        provider_name = config.brain.provider if hasattr(config.brain, "provider") else "groq"
-        prov = build_provider(
-            provider_name,
-            api_key=groq_key or "",
-            model=groq_cfg.model if groq_cfg else "openai/gpt-oss-120b",
-            base_url=groq_cfg.base_url if groq_cfg else "https://api.groq.com/openai/v1",
-            timeout_seconds=config.brain.timeout_seconds,
+        be = backend if backend is not None else GuiBackend(
+            title_apps=config.brain.screen_title_apps,
+            blocked_apps=config.brain.screen_blocked_apps,
         )
-    win_agent = SystemWindowsAgent(
-        screen_control_enabled=config.brain.screen_control_enabled,
-        consent_store=store,
-        gui_backend=be,
-        stop_flag=sf,
-    )
-    osp_handler = next(t for t in win_agent.tools() if t.name == "open_settings_page").handler
 
-    def _confirm(prompt_text: str) -> str:
-        emit(prompt_text)
-        return _read_line_with_timeout("confirm (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or ""
+        # --print-prompt: build and print the FIRST request without calling the model or using quota
+        if print_prompt:
+            all_wins = list(be.list_windows() or ())
+            allowed_wins = [
+                w for w in all_wins
+                if not (hasattr(be, "is_blocked_app") and be.is_blocked_app(w.process_name, w.title, w.window_class))
+            ]
+            if not allowed_wins:
+                emit("WINDOWS: (none allowed — model would need to choose or open a window)")
+                return 0
+            w0 = allowed_wins[0]
+            wins = be.find_app_windows(w0.process_name, max_results=1) if hasattr(be, "find_app_windows") else []
+            if wins:
+                _sid, ctrls = be.snapshot_from_enumeration(wins[0][0], wins[0][1], light=True, match_name="")
+            else:
+                ctrls = list(getattr(be, "controls", {}).values()) if isinstance(getattr(be, "controls", None), dict) else []
+            heading = str(extract_settings_title_row(ctrls).get("leaf") or "")
+            obs_text, valid_ids = build_observation(goal, allowed_wins, ctrls, selected_window_index=0, heading_leaf=heading)
+            user_prompt = f"GOAL: {goal}\nHISTORY:\n(none)\nOBSERVATION:\n{obs_text}"
+            est_tokens = (len(GUI_LOOP_SYSTEM_INSTRUCTION) + len(user_prompt)) // 4
+            emit("=== SYSTEM INSTRUCTION ===")
+            emit(GUI_LOOP_SYSTEM_INSTRUCTION)
+            emit("=== USER PROMPT ===")
+            emit(user_prompt)
+            emit(f"controls={len(valid_ids)} | estimated_tokens={est_tokens} | model_calls=0 | quota_reserved=0")
+            return 0
 
-    res = run_gui_loop(
-        goal,
-        backend=be,
-        executor=ex,
-        provider=prov,
-        quota_guard=qg,
-        open_settings_fn=lambda page: osp_handler(page=page),
-        stop_flag=sf,
-        confirm_fn=_confirm,
-        output_fn=emit,
-        act=bool(act),
-        max_steps=max(1, int(max_steps)),
-        log_path=log_path,
-    )
-    emit(f"STATUS: {res.status} ({res.stop_reason}) | calls={res.model_calls} | tokens={res.tokens_used}")
-    if res.answer:
-        emit(f"ANSWER: {res.answer}")
+        sf = StopFlag()
+        ex = executor if executor is not None else GuiActionExecutor(
+            be,
+            gui_actions_enabled=bool(act and config.brain.gui_actions_enabled),
+            gui_input_mode=config.brain.gui_input_mode,
+            consent_store=store,
+            stop_flag=sf,
+            output_fn=emit,
+            blocked_apps=config.brain.screen_blocked_apps,
+        )
 
-    if act and res.undo_stack:
-        ans = (_read_line_with_timeout("Undo the last task? (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()
-        if ans == "yes":
-            undo_last_task(res.undo_stack, ex, be, confirm_fn=_confirm, output_fn=emit)
-    return 0 if res.status in ("verified", "finished", "dry_run") else 1
+        # Always obtain default provider & quota limits through the shared factory (never hand-read config)
+        prov = provider
+        qg = quota_guard
+        if prov is None or qg is None:
+            try:
+                fac_prov, fac_qg = build_provider_and_quota(config)
+            except Exception as exc:
+                emit(f"AI provider unavailable: {type(exc).__name__}")
+                return 1
+            if prov is None:
+                prov = fac_prov
+            if qg is None:
+                qg = fac_qg
+        if prov is None:
+            emit("AI provider unavailable: no provider configured")
+            return 1
+
+        win_agent = SystemWindowsAgent(
+            screen_control_enabled=config.brain.screen_control_enabled,
+            consent_store=store,
+            gui_backend=be,
+            stop_flag=sf,
+        )
+        osp_handler = next(t for t in win_agent.tools() if t.name == "open_settings_page").handler
+
+        def _confirm(prompt_text: str) -> str:
+            emit(prompt_text)
+            return _read_line_with_timeout("confirm (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or ""
+
+        res = run_gui_loop(
+            goal,
+            backend=be,
+            executor=ex,
+            provider=prov,
+            quota_guard=qg,
+            open_settings_fn=lambda page: osp_handler(page=page),
+            stop_flag=sf,
+            confirm_fn=_confirm,
+            output_fn=emit,
+            act=bool(act),
+            max_steps=max(1, int(max_steps)),
+            log_path=log_path,
+        )
+        emit(f"STATUS: {res.status} ({res.stop_reason}) | calls={res.model_calls} | tokens={res.tokens_used}")
+        if res.answer:
+            emit(f"ANSWER: {res.answer}")
+
+        if act and res.undo_stack:
+            ans = (_read_line_with_timeout("Undo the last task? (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()
+            if ans == "yes":
+                undo_last_task(res.undo_stack, ex, be, confirm_fn=_confirm, output_fn=emit)
+        return 0 if res.status in ("verified", "finished", "dry_run") else 1
+    except Exception as exc:
+        emit(f"agent demo error: {type(exc).__name__}")
+        err_target = error_log_path if error_log_path is not None else (get_project_root() / "data" / "last_agent_error.txt")
+        try:
+            err_target.parent.mkdir(parents=True, exist_ok=True)
+            err_target.write_text(_format_safe_traceback(exc) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        return 1
 
 
 def main(lock_path: Any | None = None) -> int:
@@ -1464,6 +1518,11 @@ def main(lock_path: Any | None = None) -> int:
         default=None,
         metavar="GOAL",
         help="Developer check: run the model-driven GUI loop for GOAL (dry run by default; add --act to execute).",
+    )
+    parser.add_argument(
+        "--print-prompt",
+        action="store_true",
+        help="With --agent-demo, print the first model request without calling the model, using quota, or acting.",
     )
     parser.add_argument(
         "--act",
@@ -1695,7 +1754,13 @@ def main(lock_path: Any | None = None) -> int:
             return 0
 
         if args.agent_demo is not None:
-            return run_agent_demo(args.agent_demo, config, act=bool(args.act), max_steps=int(args.max_steps))
+            return run_agent_demo(
+                args.agent_demo,
+                config,
+                act=bool(args.act),
+                print_prompt=bool(args.print_prompt),
+                max_steps=int(args.max_steps),
+            )
 
         if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None or args.settings_verify_demo is not None:
             if args.settings_verify_demo is not None:
