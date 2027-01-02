@@ -103,7 +103,13 @@ def test_open_settings_page_verification_matched_mismatch_and_no_consent(tmp_pat
     # 1. No consent -> "could not verify" (never claims verified)
     be_ok = FakeGuiBackend(
         windows=[win],
-        controls=[ControlInfo("Text", "Date & time", True, ctrl_id=1)],
+        controls=[
+            ControlInfo("Text", "Settings", True, ctrl_id=10, rect=(63, 20, 1687, 40)),
+            ControlInfo("Text", "USERNAME", True, ctrl_id=11, rect=(110, 85, 205, 109)),
+            ControlInfo("Text", "ACCOUNT_TYPE", True, ctrl_id=12, rect=(110, 109, 205, 129)),
+            ControlInfo("Text", "Home", True, ctrl_id=13, rect=(75, 190, 122, 214)),
+            ControlInfo("Text", "Date & time", True, ctrl_id=1, rect=(524, 68, 724, 115)),
+        ],
         active_window=win,
         target_hwnd=0x777,
         fg_hwnd=0x777,
@@ -146,7 +152,13 @@ def test_open_settings_page_verification_matched_mismatch_and_no_consent(tmp_pat
     # 4. Heading differs -> "shows '<seen>' instead"
     be_mm = FakeGuiBackend(
         windows=[win],
-        controls=[ControlInfo("Text", "Display", True, ctrl_id=1)],
+        controls=[
+            ControlInfo("Text", "Settings", True, ctrl_id=10, rect=(63, 20, 1687, 40)),
+            ControlInfo("Text", "USERNAME", True, ctrl_id=11, rect=(110, 85, 205, 109)),
+            ControlInfo("Text", "ACCOUNT_TYPE", True, ctrl_id=12, rect=(110, 109, 205, 129)),
+            ControlInfo("Text", "Home", True, ctrl_id=13, rect=(75, 190, 122, 214)),
+            ControlInfo("Text", "Display", True, ctrl_id=1, rect=(524, 68, 640, 115)),
+        ],
         active_window=win,
         target_hwnd=0x777,
         fg_hwnd=0x777,

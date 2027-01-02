@@ -622,68 +622,116 @@ def _is_pua_single_char(text: str) -> bool:
     return len(text) == 1 and 0xE000 <= ord(text) <= 0xF8FF
 
 
-def extract_settings_title_band(
+TITLE_ROW_HEIGHT_RATIO = 1.75
+
+
+def extract_settings_title_row(
     controls: Sequence[ControlInfo],
     *,
     window_rect: tuple[int, int, int, int] | None = None,
-) -> tuple[list[ControlInfo], list[str], str]:
-    """Extracts the DPI-independent Settings page title band (tallest top-25% Text controls).
+    height_ratio: float = TITLE_ROW_HEIGHT_RATIO,
+) -> dict[str, Any]:
+    """Extracts the DPI-independent Settings title row using median-height threshold.
 
-    Returns (band_items_sorted_left_to_right, breadcrumb_names, leaf_name).
-    Excludes empty names, single private-use-area glyphs, 'ChevronTextBlock', and password controls.
+    - Large texts: top-35% Text controls (excluding empty, single PUA glyph, ChevronTextBlock, password)
+      whose height >= height_ratio * median_height(all valid Text controls in window).
+    - Title row: topmost row among large texts (sharing top within 10% of height).
+    - No large text => state='loading' (never a mismatch).
     """
+    all_heights: list[int] = []
+    valid_texts: list[ControlInfo] = []
+    tops_all: list[int] = []
+    bottoms_all: list[int] = []
+    for c in controls:
+        r = getattr(c, "rect", None)
+        if r is not None and len(r) == 4 and int(r[3]) > int(r[1]):
+            tops_all.append(int(r[1]))
+            bottoms_all.append(int(r[3]))
+        ct_low = str(getattr(c, "control_type", "") or "").lower()
+        if ct_low != "text" or bool(getattr(c, "is_password", False)):
+            continue
+        nm = str(getattr(c, "name", "") or "").strip()
+        if not nm or nm == "ChevronTextBlock" or _is_pua_single_char(nm):
+            continue
+        if r is None or len(r) != 4 or int(r[3]) <= int(r[1]):
+            continue
+        h = int(r[3]) - int(r[1])
+        all_heights.append(h)
+        valid_texts.append(c)
+
     win_top = 0
     win_height = 0
     if window_rect is not None and len(window_rect) == 4 and int(window_rect[3]) > int(window_rect[1]):
         win_top = int(window_rect[1])
         win_height = int(window_rect[3]) - int(window_rect[1])
-    else:
-        tops: list[int] = []
-        bottoms: list[int] = []
-        for c in controls:
-            r = getattr(c, "rect", None)
-            if r is not None and len(r) == 4 and int(r[3]) > int(r[1]):
-                tops.append(int(r[1]))
-                bottoms.append(int(r[3]))
-        if tops and bottoms:
-            win_top = min(tops)
-            win_height = max(bottoms) - win_top
+    elif tops_all and bottoms_all:
+        win_top = min(tops_all)
+        win_height = max(bottoms_all) - win_top
 
-    if win_height <= 0:
-        return [], [], ""
+    if win_height <= 0 or not all_heights:
+        return {
+            "state": "loading",
+            "median_height": 0.0,
+            "threshold": 0.0,
+            "large_texts": [],
+            "title_row": [],
+            "breadcrumb": [],
+            "leaf": "",
+        }
 
-    top_cutoff = win_top + 0.25 * win_height
-    candidates: list[ControlInfo] = []
-    for c in controls:
-        ct_low = str(getattr(c, "control_type", "") or "").lower()
-        if ct_low != "text":
-            continue
-        if bool(getattr(c, "is_password", False)):
-            continue
-        nm = str(getattr(c, "name", "") or "").strip()
-        if not nm or nm == "ChevronTextBlock" or _is_pua_single_char(nm):
-            continue
-        r = getattr(c, "rect", None)
-        if r is None or len(r) != 4 or int(r[3]) <= int(r[1]):
-            continue
-        if float(win_top) <= float(r[1]) <= top_cutoff:
-            candidates.append(c)
+    sh = sorted(all_heights)
+    mid = len(sh) // 2
+    median_h = float(sh[mid]) if len(sh) % 2 == 1 else (sh[mid - 1] + sh[mid]) / 2.0
+    threshold = float(height_ratio) * median_h
+    top_cutoff = win_top + 0.35 * win_height
 
-    if not candidates:
-        return [], [], ""
+    large_texts: list[ControlInfo] = []
+    for c in valid_texts:
+        r = c.rect
+        if r is None:
+            continue
+        h = int(r[3]) - int(r[1])
+        if float(win_top) <= float(r[1]) <= top_cutoff and float(h) >= threshold:
+            large_texts.append(c)
 
-    max_h = max(int(c.rect[3]) - int(c.rect[1]) for c in candidates if c.rect is not None)
-    if max_h <= 0:
-        return [], [], ""
-    min_band_h = 0.9 * float(max_h)
-    band = [
-        c for c in candidates
-        if c.rect is not None and float(int(c.rect[3]) - int(c.rect[1])) >= min_band_h
+    if not large_texts:
+        return {
+            "state": "loading",
+            "median_height": median_h,
+            "threshold": threshold,
+            "large_texts": [],
+            "title_row": [],
+            "breadcrumb": [],
+            "leaf": "",
+        }
+
+    min_top = min(int(c.rect[1]) for c in large_texts if c.rect is not None)
+    title_row = [
+        c for c in large_texts
+        if c.rect is not None and abs(int(c.rect[1]) - min_top) <= 0.10 * max(1, int(c.rect[3]) - int(c.rect[1]))
     ]
-    band.sort(key=lambda c: (int(c.rect[0]), int(c.rect[1])) if c.rect is not None else (0, 0))
-    breadcrumb = [str(c.name).strip() for c in band]
+    title_row.sort(key=lambda c: (int(c.rect[0]), int(c.rect[1])) if c.rect is not None else (0, 0))
+    breadcrumb = [str(c.name).strip() for c in title_row]
     leaf = breadcrumb[-1] if breadcrumb else ""
-    return band, breadcrumb, leaf
+    return {
+        "state": "ready",
+        "median_height": median_h,
+        "threshold": threshold,
+        "large_texts": large_texts,
+        "title_row": title_row,
+        "breadcrumb": breadcrumb,
+        "leaf": leaf,
+    }
+
+
+def extract_settings_title_band(
+    controls: Sequence[ControlInfo],
+    *,
+    window_rect: tuple[int, int, int, int] | None = None,
+) -> tuple[list[ControlInfo], list[str], str]:
+    """Backwards-compatible wrapper returning (title_row, breadcrumb, leaf) from extract_settings_title_row."""
+    info = extract_settings_title_row(controls, window_rect=window_rect)
+    return info["title_row"], info["breadcrumb"], info["leaf"]
 
 
 def resolve_top_level_identity(node: Any, fallback_win: Any = None) -> tuple[int, int]:
@@ -2096,6 +2144,17 @@ class GuiBackend:
         txt, _diag = self.read_control_text_with_diag(control_id)
         return txt
 
+    def is_window_handle_alive(self, win_info: WindowInfo | None) -> bool:
+        """Fast check that a cached WindowInfo HWND is still alive and belongs to the same PID."""
+        if win_info is None:
+            return False
+        hwnd = int(getattr(win_info, "hwnd", 0) or 0)
+        pid = int(getattr(win_info, "pid", 0) or 0)
+        if hwnd <= 0 or pid <= 0:
+            return False
+        ok, _reason = self.verify_window_identity(hwnd, pid)
+        return ok
+
     def find_app_windows(self, app_query: str, *, max_results: int = 3) -> list[tuple[WindowInfo, Any]]:
         """Single canonical window finder shared by dump_app_controls and run_gui_demo_toggle."""
         q = str(app_query or "").strip().lower()
@@ -2166,7 +2225,7 @@ class GuiBackend:
             for pos, item in enumerate(enum_items[1:]):  # skip root window node
                 node = item["node"]
                 raw_n = str(item.get("name") or "")
-                want_probe = (not light) or (not match_norm) or (normalize_control_name(raw_n) == match_norm)
+                want_probe = (not light) or (bool(match_norm) and normalize_control_name(raw_n) == match_norm)
                 info, _is_named = self._extract_control_info(node, probe=want_probe)
                 if info is None:
                     continue
@@ -2894,7 +2953,18 @@ class FakeGuiBackend:
     def list_windows(self) -> list[WindowInfo]:
         return list(self.windows)
 
+    def is_window_handle_alive(self, win_info: WindowInfo | None) -> bool:
+        if win_info is None:
+            return False
+        hwnd = int(getattr(win_info, "hwnd", 0) or 0)
+        pid = int(getattr(win_info, "pid", 0) or 0)
+        if hwnd <= 0 or pid <= 0:
+            return False
+        pool = self.windows if self.windows else [self.active_window]
+        return any(int(w.hwnd) == hwnd and int(w.pid) == pid for w in pool)
+
     def find_app_windows(self, app_query: str, *, max_results: int = 3) -> list[tuple[WindowInfo, Any]]:
+        self.find_window_calls = int(getattr(self, "find_window_calls", 0)) + 1
         q = str(app_query or "").strip().lower()
         if not q:
             return []

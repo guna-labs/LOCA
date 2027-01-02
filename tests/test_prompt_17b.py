@@ -76,7 +76,7 @@ def test_demo_and_dump_use_same_window_finder_and_enumeration(tmp_path: Path):
 
     found = be.find_app_windows("settings", max_results=3)
     assert len(found) == 1 and found[0][0].hwnd == 0x777
-    _sid, ctrls = be.snapshot_from_enumeration(found[0][0], found[0][1])
+    _sid, ctrls = be.snapshot_from_enumeration(found[0][0], found[0][1], light=False)
     assert any(c.class_name == "ToggleSwitch" and c.toggle_state == "OFF" for c in ctrls)
 
     ok_d, lines_d = be.dump_app_controls("settings", match="Night light", limit=20)

@@ -2517,3 +2517,28 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 17G: Title-row rule, faster polling, honest timeout reasons (2027-01-02)
+
+### Created
+- tests/fixtures/ui/settings_title_bluetooth_landing.json :: Real-row Bluetooth landing title-row fixture (Bluetooth & devices > Devices)
+- tests/fixtures/ui/settings_title_datetime.json :: Real-row Date & time title-row fixture containing CLOCK_TEXT (h=66, top=144)
+- tests/fixtures/ui/settings_title_display.json :: Real-row Display title-row fixture with body card 'Night light' (h=24)
+- tests/fixtures/ui/settings_title_loading.json :: Real-row loading fixture (only Find a setting + chrome)
+- tests/test_prompt_17g.py :: Added 8 tests covering title-row selection, body-text rejection, loading/slow/extension sequences, unconfirmed_timeout vs unstable vs heading_not_found, Bluetooth landing, HWND/PID cache, --overwrite protection, and threshold margins
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 17G design note on median-height title-row rule (T=1.75 inferred from 5 pages), light-mode want_probe fix, caching, and honest timeout reasons
+- docs/PROGRESS.md :: Updated Status snapshot ID to 17G and added Prompt 17G Done row (65 tools / 61 declared unchanged)
+- loca/__main__.py :: Added --overwrite flag for --settings-verify-demo --save, per-poll phase timings/median_h/threshold/large_texts output, and saved all large texts + title row
+- loca/agents/gui_backend.py :: Added TITLE_ROW_HEIGHT_RATIO=1.75, extract_settings_title_row(), wrapped extract_settings_title_band(), fixed light-mode want_probe bug, and added is_window_handle_alive() + find_window_calls counter
+- loca/agents/system_windows.py :: Updated verify_settings_page_heading() with title-row/loading state, HWND/PID cache, 10s budget + 3s confirmation extension, post-sleep deadline check, unconfirmed_timeout vs unstable, and rich per-poll diagnostics
+- loca/data/settings_pages.json :: Added landing=["Devices"] to bluetooth entry
+- tests/test_prompt_17b.py :: Passed light=False explicitly where ToggleSwitch pattern probing is intended without match_name
+- tests/test_prompt_17d.py :: Added realistic h=24 body text controls alongside h=47 title controls for median-height rule
+- tests/test_prompt_17e.py :: Added realistic h=24 body text controls alongside h=47 title controls for median-height rule
+- tests/test_prompt_17f.py :: Added realistic h=24 body text controls and updated catalog landing assertion to include bluetooth
+
+### Deleted
+- none

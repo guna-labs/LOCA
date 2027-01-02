@@ -178,8 +178,15 @@ def test_reason_error_in_poll_and_no_secret_leak() -> None:
 
 def test_verified_only_on_match_and_mismatch_reported() -> None:
     clk = _FakeClock(step=3.5)
+    body_noise = [
+        ControlInfo("Text", "Settings", True, ctrl_id=10, rect=(63, 20, 1687, 40)),
+        ControlInfo("Text", "USERNAME", True, ctrl_id=11, rect=(110, 85, 205, 109)),
+        ControlInfo("Text", "ACCOUNT_TYPE", True, ctrl_id=12, rect=(110, 109, 205, 129)),
+        ControlInfo("Text", "Home", True, ctrl_id=13, rect=(75, 190, 122, 214)),
+    ]
     match_ctrls = [
-        ControlInfo("Text", "Date & time", True, ctrl_id=1, rect=(100, 80, 300, 120)),
+        *body_noise,
+        ControlInfo("Text", "Date & time", True, ctrl_id=1, rect=(524, 68, 724, 115)),
     ]
     agent_ok = SystemWindowsAgent(
         settings_uri_launcher_fn=lambda slug: None,
@@ -196,7 +203,8 @@ def test_verified_only_on_match_and_mismatch_reported() -> None:
 
     clk2 = _FakeClock(step=3.5)
     wrong_ctrls = [
-        ControlInfo("Text", "System", True, ctrl_id=1, rect=(100, 80, 200, 120)),
+        *body_noise,
+        ControlInfo("Text", "System", True, ctrl_id=1, rect=(524, 68, 640, 115)),
     ]
     agent_bad = SystemWindowsAgent(
         settings_uri_launcher_fn=lambda slug: None,
@@ -240,9 +248,13 @@ def test_demo_prints_candidates_stops_at_verified_and_no_input_calls() -> None:
     cfg = _make_settings(screen_on=True)
     ctrls = [
         ControlInfo("Edit", "Search box", True, ctrl_id=1, rect=(10, 10, 100, 40)),
-        ControlInfo("Text", "Date & time", True, ctrl_id=2, rect=(200, 90, 400, 130)),
-        ControlInfo("Text", "Below fold", True, ctrl_id=3, rect=(200, 300, 400, 340)),
-        ControlInfo("Text", "Secret Pass", True, ctrl_id=4, rect=(10, 20, 90, 40), is_password=True),
+        ControlInfo("Text", "Settings", True, ctrl_id=10, rect=(63, 20, 1687, 40)),
+        ControlInfo("Text", "USERNAME", True, ctrl_id=11, rect=(110, 85, 205, 109)),
+        ControlInfo("Text", "ACCOUNT_TYPE", True, ctrl_id=12, rect=(110, 109, 205, 129)),
+        ControlInfo("Text", "Home", True, ctrl_id=13, rect=(75, 190, 122, 214)),
+        ControlInfo("Text", "Date & time", True, ctrl_id=2, rect=(524, 68, 724, 115)),
+        ControlInfo("Text", "Below fold", True, ctrl_id=3, rect=(200, 900, 400, 947)),
+        ControlInfo("Text", "Secret Pass", True, ctrl_id=4, rect=(10, 20, 90, 67), is_password=True),
     ]
     be = _make_settings_backend(controls=ctrls)
     win_agent = SystemWindowsAgent(
@@ -323,7 +335,11 @@ def test_demo_save_confinement_and_fixture_format(tmp_path: Path) -> None:
 
     target = Path("tests") / "fixtures" / "ui" / "_tmp_test_17e_verify.json"
     ctrls = [
-        ControlInfo("Text", "Date & time", True, ctrl_id=1, rect=(200, 90, 400, 130)),
+        ControlInfo("Text", "Settings", True, ctrl_id=10, rect=(63, 20, 1687, 40)),
+        ControlInfo("Text", "USERNAME", True, ctrl_id=11, rect=(110, 85, 205, 109)),
+        ControlInfo("Text", "ACCOUNT_TYPE", True, ctrl_id=12, rect=(110, 109, 205, 129)),
+        ControlInfo("Text", "Home", True, ctrl_id=13, rect=(75, 190, 122, 214)),
+        ControlInfo("Text", "Date & time", True, ctrl_id=1, rect=(524, 68, 724, 115)),
     ]
     be = _make_settings_backend(controls=ctrls)
     win_agent = SystemWindowsAgent(

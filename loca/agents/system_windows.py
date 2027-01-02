@@ -8,7 +8,7 @@ Built in Prompt 5C.
 import logging
 from typing import Any, Callable
 
-from loca.agents.gui_backend import extract_settings_title_band
+from loca.agents.gui_backend import extract_settings_title_row
 from loca.agents.launcher import LaunchError, TARGETS, launch, launch_settings_uri, validate_settings_slug
 from loca.core.models import Agent, Level, ParamSpec, Result, ToolSpec
 from loca.core.settings_pages import _norm as _norm_page_text, accepted_leaf_names, resolve_settings_page
@@ -80,35 +80,70 @@ def verify_settings_page_heading(
         return "stopped", "Stopped by user."
 
     start_t = clock()
-    deadline = start_t + 6.0
+    deadline = start_t + 10.0
     pauser(0.3)
 
+    cached_win: Any | None = None
+    cached_node: Any | None = None
+    last_poll_end_t = start_t
     last_leaf = ""
     last_leaf_norm = ""
     consecutive_ok = 0
+    accepted_ever = False
+    leaf_flips = 0
     saw_window = False
-    saw_band = False
-    saw_leaf_change_after_accept = False
-    distinct_leaves: set[str] = set()
+    saw_title_row = False
     poll_idx = 0
 
     while True:
         if stop_flag is not None and stop_flag.is_set():
             return "stopped", "Stopped by user."
         poll_idx += 1
-        elapsed_ms = (clock() - start_t) * 1000.0
+        poll_start_t = clock()
+        elapsed_ms = (poll_start_t - start_t) * 1000.0
+        gap_ms = (poll_start_t - last_poll_end_t) * 1000.0 if poll_idx > 1 else elapsed_ms
         try:
-            wins = (
-                gui_backend.find_app_windows("settings", max_results=1)
-                if hasattr(gui_backend, "find_app_windows")
-                else []
-            )
+            # Use cached HWND/PID handle when still alive; re-find only if missing/invalid
+            used_cache = False
+            find_ms = 0.0
+            if cached_win is not None and cached_node is not None:
+                is_alive = (
+                    bool(gui_backend.is_window_handle_alive(cached_win))
+                    if hasattr(gui_backend, "is_window_handle_alive")
+                    else False
+                )
+                if is_alive:
+                    used_cache = True
+                    wins = [(cached_win, cached_node)]
+                else:
+                    cached_win = None
+                    cached_node = None
+            if not used_cache:
+                t_f0 = _time.perf_counter()
+                wins = (
+                    gui_backend.find_app_windows("settings", max_results=1)
+                    if hasattr(gui_backend, "find_app_windows")
+                    else []
+                )
+                find_ms = (_time.perf_counter() - t_f0) * 1000.0
+                if wins:
+                    cached_win, cached_node = wins[0]
+
             if not wins:
                 if poll_callback is not None:
                     poll_callback({
                         "poll": poll_idx,
                         "elapsed_ms": elapsed_ms,
+                        "gap_ms": gap_ms,
+                        "find_ms": find_ms,
+                        "cached": used_cache,
+                        "enum_ms": 0.0,
+                        "read_ms": 0.0,
                         "window": False,
+                        "state": "no_window",
+                        "median_height": 0.0,
+                        "threshold": 0.0,
+                        "large_texts": [],
                         "band": [],
                         "breadcrumb": [],
                         "leaf": "",
@@ -118,31 +153,44 @@ def verify_settings_page_heading(
             else:
                 saw_window = True
                 w_info, raw_node = wins[0]
+                t_r0 = _time.perf_counter()
                 try:
                     _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node, light=True, match_name="")
                 except TypeError:
                     _sid, ctrls = gui_backend.snapshot_from_enumeration(w_info, raw_node)
+                read_ms = (_time.perf_counter() - t_r0) * 1000.0
+                enum_ms = float(getattr(gui_backend, "last_enum_ms", 0.0) or 0.0)
                 win_rect = _extract_win_rect(raw_node, gui_backend)
-                band, breadcrumb, leaf = extract_settings_title_band(ctrls or (), window_rect=win_rect)
+                row_info = extract_settings_title_row(ctrls or (), window_rect=win_rect)
+                state = str(row_info["state"])
+                band = list(row_info["title_row"])
+                breadcrumb = list(row_info["breadcrumb"])
+                leaf = str(row_info["leaf"])
+                large_texts = list(row_info["large_texts"])
+                median_h = float(row_info["median_height"])
+                threshold = float(row_info["threshold"])
                 leaf_norm = _norm_page_text(leaf)
                 is_accepted = False
-                if not leaf:
-                    why = "heading_not_found"
+                if state == "loading" or not leaf:
+                    why = "loading (no large text yet)"
                     consecutive_ok = 0
                 else:
-                    saw_band = True
-                    distinct_leaves.add(leaf_norm)
+                    saw_title_row = True
+                    if last_leaf_norm and leaf_norm != last_leaf_norm:
+                        leaf_flips += 1
                     is_accepted = leaf_norm in accepted_norm
                     if is_accepted:
+                        accepted_ever = True
                         if last_leaf_norm == leaf_norm:
                             consecutive_ok += 1
                             why = f"accepted (confirm {consecutive_ok}/2)"
                         else:
                             consecutive_ok = 1
                             why = "accepted (confirm 1/2)"
+                            # Guarantee up to 3 more seconds for the confirming poll even if budget used up
+                            if deadline < clock() + 3.0:
+                                deadline = clock() + 3.0
                     else:
-                        if consecutive_ok > 0:
-                            saw_leaf_change_after_accept = True
                         consecutive_ok = 0
                         if any(_norm_page_text(anc) in accepted_norm for anc in breadcrumb[:-1]):
                             why = "not accepted (ancestor breadcrumb only)"
@@ -156,17 +204,40 @@ def verify_settings_page_heading(
                         {
                             "name": str(c.name).strip(),
                             "height": (int(c.rect[3]) - int(c.rect[1])) if c.rect is not None else 0,
+                            "top": int(c.rect[1]) if c.rect is not None else 0,
+                            "aid": str(getattr(c, "automation_id", "") or ""),
+                            "class": str(getattr(c, "class_name", "") or ""),
                             "rect": c.rect,
                         }
                         for c in band
                     ]
+                    large_items = [
+                        {
+                            "name": str(c.name).strip(),
+                            "height": (int(c.rect[3]) - int(c.rect[1])) if c.rect is not None else 0,
+                            "top": int(c.rect[1]) if c.rect is not None else 0,
+                            "aid": str(getattr(c, "automation_id", "") or ""),
+                            "class": str(getattr(c, "class_name", "") or ""),
+                            "rect": c.rect,
+                        }
+                        for c in large_texts
+                    ]
                     poll_callback({
                         "poll": poll_idx,
                         "elapsed_ms": elapsed_ms,
+                        "gap_ms": gap_ms,
+                        "find_ms": find_ms,
+                        "cached": used_cache,
+                        "enum_ms": enum_ms,
+                        "read_ms": read_ms,
                         "window": True,
+                        "state": state,
                         "proc": str(getattr(w_info, "process_name", "")),
                         "hwnd": int(getattr(w_info, "hwnd", 0) or 0),
                         "nodes": int(getattr(gui_backend, "last_node_count", len(ctrls or ())) or 0),
+                        "median_height": median_h,
+                        "threshold": threshold,
+                        "large_texts": large_items,
                         "band": band_items,
                         "breadcrumb": breadcrumb,
                         "leaf": leaf,
@@ -180,16 +251,21 @@ def verify_settings_page_heading(
             logger.debug("Settings heading verification failed", exc_info=True)
             return "unverified", f"error:{type(exc).__name__}"
 
-        if clock() >= deadline:
+        last_poll_end_t = clock()
+        if last_poll_end_t >= deadline:
             break
         pauser(0.5)
+        if accepted_ever and consecutive_ok == 1 and clock() > deadline:
+            break
 
     if not saw_window:
         return "unverified", "window_not_found"
-    if not saw_band:
+    if not saw_title_row:
         return "unverified", "heading_not_found"
-    if saw_leaf_change_after_accept or len(distinct_leaves) > 1 and consecutive_ok == 1:
+    if leaf_flips >= 2:
         return "unverified", "unstable"
+    if accepted_ever and consecutive_ok == 1:
+        return "unverified", "unconfirmed_timeout"
     if last_leaf:
         return "mismatch", last_leaf
     return "unverified", "poll_timeout"
@@ -391,6 +467,15 @@ class SystemWindowsAgent(Agent):
                         needs_device_check=True,
                         tool="open_settings_page",
                         data={"slug": clean_slug, "title": res.title, "seen": seen, "verified": False},
+                    )
+                if seen == "unconfirmed_timeout":
+                    return Result(
+                        ok=True,
+                        message=f"Requested '{res.title}' settings; the page appeared but could not be confirmed in time",
+                        verified=False,
+                        needs_device_check=True,
+                        tool="open_settings_page",
+                        data={"slug": clean_slug, "title": res.title, "verified": False, "reason": seen},
                     )
                 return Result(
                     ok=True,

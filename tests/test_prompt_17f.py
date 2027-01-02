@@ -144,6 +144,10 @@ def test_ancestor_breadcrumb_never_verifies() -> None:
 
 def test_bluetooth_showing_display_reports_mismatch() -> None:
     display_ctrls = [
+        ControlInfo("Text", "Settings", True, ctrl_id=10, rect=(63, 20, 1687, 40)),
+        ControlInfo("Text", "USERNAME", True, ctrl_id=11, rect=(110, 85, 205, 109)),
+        ControlInfo("Text", "ACCOUNT_TYPE", True, ctrl_id=12, rect=(110, 109, 205, 129)),
+        ControlInfo("Text", "Home", True, ctrl_id=13, rect=(75, 190, 122, 214)),
         ControlInfo("Text", "System", True, ctrl_id=1, rect=(525, 68, 640, 115)),
         ControlInfo("Text", "ChevronTextBlock", True, ctrl_id=2, rect=(641, 79, 691, 104)),
         ControlInfo("Text", "Display", True, ctrl_id=3, rect=(692, 68, 808, 115)),
@@ -281,7 +285,9 @@ def test_contract_tool_path_and_demo_call_same_function() -> None:
 def test_catalog_landing_only_on_observed_pages() -> None:
     pages = load_catalog()
     with_landing = [p for p in pages if p.landing]
-    assert [p.slug for p in with_landing] == ["yourinfo"]
+    assert [p.slug for p in with_landing] == ["bluetooth", "yourinfo"]
     for p in with_landing:
         assert all(isinstance(x, str) and x.strip() for x in p.landing)
-    assert "Your info" in with_landing[0].landing
+    by_slug = {p.slug: p for p in with_landing}
+    assert "Your info" in by_slug["yourinfo"].landing
+    assert "Devices" in by_slug["bluetooth"].landing

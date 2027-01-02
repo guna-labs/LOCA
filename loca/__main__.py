@@ -963,6 +963,7 @@ def run_settings_verify_demo(
     config: Settings,
     *,
     save_path: str | None = None,
+    overwrite: bool = False,
     sys_win_agent: Any | None = None,
     backend: Any | None = None,
     consent_store: Any | None = None,
@@ -972,7 +973,7 @@ def run_settings_verify_demo(
     mono_fn: Callable[[], float] | None = None,
     verify_fn: Callable[..., tuple[str, str]] | None = None,
 ) -> int:
-    """Read-only diagnostic calling the shared verify_settings_page_heading() and printing band/breadcrumb/leaf."""
+    """Read-only diagnostic calling the shared verify_settings_page_heading() and printing timings/large texts."""
     import json as _json
     import time as _time
     from loca.agents.gui_backend import GuiBackend
@@ -1000,6 +1001,9 @@ def run_settings_verify_demo(
             resolved.relative_to(allowed_dir)
         except ValueError:
             emit(f"Refused: --save path must be under tests\\fixtures\\ui\\ (got '{save_path}').")
+            return 1
+        if resolved.exists() and not overwrite:
+            emit(f"Refused: '{resolved.name}' already exists; use --overwrite to replace it.")
             return 1
         save_target = resolved
 
@@ -1032,39 +1036,63 @@ def run_settings_verify_demo(
         nonlocal last_fixture
         p_num = int(info.get("poll", 0))
         el_ms = float(info.get("elapsed_ms", 0.0))
+        gap_ms = float(info.get("gap_ms", 0.0))
+        find_s = "cached" if info.get("cached") else f"{float(info.get('find_ms', 0.0)):.0f}ms"
+        enum_ms = float(info.get("enum_ms", 0.0))
+        read_ms = float(info.get("read_ms", 0.0))
         if not info.get("window"):
-            emit(f"poll {p_num} ({el_ms:.0f}ms): window=no nodes=0 why={info.get('why', '')}")
+            emit(
+                f"poll {p_num} ({el_ms:.0f}ms, gap={gap_ms:.0f}ms, find={find_s}): "
+                f"window=no nodes=0 why={info.get('why', '')}"
+            )
             return
         band_items = list(info.get("band") or ())
+        large_items = list(info.get("large_texts") or ())
         breadcrumb = list(info.get("breadcrumb") or ())
         leaf = str(info.get("leaf") or "")
+        state = str(info.get("state") or "")
+        median_h = float(info.get("median_height", 0.0))
+        threshold = float(info.get("threshold", 0.0))
         accepted = bool(info.get("accepted", False))
         why = str(info.get("why") or "")
         emit(
-            f"poll {p_num} ({el_ms:.0f}ms): window=yes proc={info.get('proc', '')} "
-            f"nodes={int(info.get('nodes', 0))}"
+            f"poll {p_num} ({el_ms:.0f}ms, gap={gap_ms:.0f}ms, find={find_s}, "
+            f"enum={enum_ms:.0f}ms, read={read_ms:.0f}ms): "
+            f"window=yes proc={info.get('proc', '')} nodes={int(info.get('nodes', 0))} state={state}"
         )
+        emit(f"  median_h={median_h:.1f} threshold={threshold:.1f}")
+        large_desc = ", ".join(
+            f"{it['name']!r}(h={it['height']},t={it.get('top', 0)},aid={it.get('aid') or '-'},cls={it.get('class') or '-'})"
+            for it in large_items
+        ) or "(none)"
+        emit(f"  large_texts: {large_desc}")
         band_desc = ", ".join(f"{b['name']!r}(h={b['height']})" for b in band_items) or "(empty)"
         emit(f"  band: {band_desc}")
         emit(f"  breadcrumb: {' > '.join(breadcrumb) if breadcrumb else '(empty)'}")
         emit(f"  leaf: {leaf!r}")
         emit(f"  decision: {'accepted' if accepted else 'not accepted'} ({why})")
         if save_target is not None:
-            last_fixture = [
-                {
-                    "id": idx,
+            seen_keys: set[tuple[str, tuple[int, ...]]] = set()
+            saved: list[dict[str, Any]] = []
+            for item in (*large_items, *band_items):
+                rt = list(item["rect"]) if item.get("rect") else [0, 0, 0, 0]
+                key = (str(item["name"]), tuple(rt))
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                saved.append({
+                    "id": len(saved),
                     "parent": None,
                     "type": "Text",
-                    "name": b["name"],
-                    "class": "TextBlock",
-                    "aid": "",
+                    "name": item["name"],
+                    "class": item.get("class") or "TextBlock",
+                    "aid": item.get("aid") or "",
                     "patterns": [],
                     "state": None,
-                    "rect": list(b["rect"]) if b.get("rect") else [0, 0, 0, 0],
+                    "rect": rt,
                     "enabled": True,
-                }
-                for idx, b in enumerate(band_items)
-            ]
+                })
+            last_fixture = saved
 
     accepted = accepted_leaf_names(resolved_page.title, resolved_page.synonyms, resolved_page.landing)
     shared_verify = verify_fn or verify_settings_page_heading
@@ -1329,6 +1357,11 @@ def main(lock_path: Any | None = None) -> int:
         help="Developer desktop check: open Settings page (default: display), toggle NAME, verify flip, and revert (default: Night light).",
     )
     parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow --settings-verify-demo --save to overwrite an existing fixture file.",
+    )
+    parser.add_argument(
         "--page",
         type=str,
         default="display",
@@ -1519,7 +1552,7 @@ def main(lock_path: Any | None = None) -> int:
         if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None or args.settings_verify_demo is not None:
             if args.settings_verify_demo is not None:
                 save_arg = args.save if (args.save and args.save != "__DEFAULT_SCREEN_SAVE__") else None
-                return run_settings_verify_demo(args.settings_verify_demo, config, save_path=save_arg)
+                return run_settings_verify_demo(args.settings_verify_demo, config, save_path=save_arg, overwrite=bool(args.overwrite))
             if args.gui_demo:
                 return run_gui_demo(config, keys_only=args.keys_only, text_input_method=args.method, confirm_visual=True)
             if args.gui_demo_toggle is not None:

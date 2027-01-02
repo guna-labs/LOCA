@@ -8,7 +8,7 @@
   {"slug": "storagesense", "title": "Storage", "synonyms": ["disk space", "storage sense"], "source": "memory"},
   {"slug": "multitasking", "title": "Multitasking", "synonyms": ["snap windows", "alt tab"], "source": "memory"},
   {"slug": "about", "title": "About", "synonyms": ["system info", "pc specs", "device specifications"], "source": "memory"},
-  {"slug": "bluetooth", "title": "Bluetooth & devices", "synonyms": ["bluetooth", "paired devices"], "source": "memory"},
+  {"slug": "bluetooth", "title": "Bluetooth & devices", "synonyms": ["bluetooth", "paired devices"], "landing": ["Devices"], "source": "memory"},
   {"slug": "network-status", "title": "Network & internet", "synonyms": ["network", "internet"], "source": "memory"},
   {"slug": "network-wifi", "title": "Wi-Fi", "synonyms": ["wifi", "wireless", "wi fi"], "source": "memory"},
   {"slug": "network-ethernet", "title": "Ethernet", "synonyms": ["lan", "wired network"], "source": "memory"},
