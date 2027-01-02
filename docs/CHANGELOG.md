@@ -2558,3 +2558,20 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18A: Model-driven GUI task loop (dry run first) (2027-01-02)
+
+### Created
+- loca/core/gui_loop.py :: General model-driven observe-decide-act-verify GUI loop (zero app/setting names), strict JSON action schema ignoring unknown fields, compact <untrusted_screen_data> observations (<=25 controls / 12 toggles), postcondition verification, QuotaGuard.can_fit waiting, interactive undo, and metadata-only data/agent_log.jsonl
+- tests/test_prompt_18a.py :: Added 9 tests covering schema validation, reactive fixture toggle in 1 call, unverified toggle retries, click postconditions, gate/consents/dry-run/injection, limits/stop/quota/token estimate, undo/privacy log, no app/setting names scan, and CLI --agent-demo default dry run
+
+### Modified
+- docs/DESIGN.md :: Added Prompt 18A design note on the GUI loop, postconditions, injection containment, quota behaviour, dry run, and undo
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18A and added Prompt 18A Done row (65 tools / 61 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 18A section detailing what the model can and cannot propose/do, dry-run default, and privacy log
+- loca/__main__.py :: Added run_agent_demo() and --agent-demo, --act, --max-steps CLI flags (using GROQ_API_KEY env var via os)
+- loca/core/quota.py :: Added read-only can_fit(estimated_tokens) helper
+
+### Deleted
+- none

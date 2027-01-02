@@ -245,6 +245,43 @@ class QuotaGuard:
             prompt_est = raw_est
         return prompt_est + 300
 
+    def can_fit(self, estimated_tokens: int) -> tuple[bool, int, str]:
+        """Read-only check whether estimated_tokens fits now without reserving.
+
+        Returns (fits, wait_seconds, message).
+        """
+        with self._lock:
+            now_mono = self.mono_fn()
+            self._prune_minute_calls(now_mono)
+            self._check_day_rollover()
+
+            calls_minute = len(self._minute_calls)
+            tokens_minute = sum(tokens for _, tokens in self._minute_calls)
+
+            if estimated_tokens > self.max_tokens_per_minute:
+                return False, 0, "This request is too large for the AI token limit."
+            if (tokens_minute + estimated_tokens) > self.max_tokens_per_minute:
+                dropped = 0
+                wait_mono = now_mono
+                for t_mono, tok in self._minute_calls:
+                    dropped += tok
+                    if (tokens_minute - dropped + estimated_tokens) <= self.max_tokens_per_minute:
+                        wait_mono = t_mono
+                        break
+                wait_s = max(1, math.ceil((wait_mono + 60.0) - now_mono))
+                return False, wait_s, f"AI budget used up; retry in {wait_s} s"
+            if (calls_minute + 1) > self.max_calls_per_minute:
+                needed_drop = calls_minute + 1 - self.max_calls_per_minute
+                idx = max(0, min(needed_drop - 1, len(self._minute_calls) - 1))
+                wait_mono = self._minute_calls[idx][0] if self._minute_calls else now_mono
+                wait_s = max(1, math.ceil((wait_mono + 60.0) - now_mono))
+                return False, wait_s, f"AI budget used up; retry in {wait_s} s"
+            if (self._tokens_today + estimated_tokens) > self.max_tokens_per_day:
+                return False, 0, "AI daily token budget used up; resets at midnight."
+            if (self._calls_today + 1) > self.max_calls_per_day:
+                return False, 0, "AI daily call budget used up; resets at midnight."
+            return True, 0, ""
+
     def check_and_reserve(self, estimated_tokens: int) -> tuple[bool, str | None]:
         """Validates quota caps; if allowed, reserves count & tokens BEFORE sending."""
         with self._lock:

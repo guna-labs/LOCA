@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 65
 - Declared count: 61
-- Current snapshot ID: 17H
-- Current phase: Prompt 17H (Settings verification TypeError fix, cheap confirming poll)
+- Current snapshot ID: 18A
+- Current phase: Prompt 18A (model-driven GUI task loop, dry run first)
 
 ## Prompt Roadmap
 
@@ -70,6 +70,7 @@
 | 17F | Settings verification reads page-title leaf | Done | 2027-01-02 | Unified `open_settings_page` and `--settings-verify-demo` on shared `verify_settings_page_heading()` using DPI-independent `extract_settings_title_band()` (top 25%, `>= 0.9 * max_h`, excludes PUA/chevrons/passwords, leaf-only matching), added `landing=["Your info"]` for `yourinfo`, 300ms initial delay + 500ms/6s 2-poll confirmation + `unstable` reason + `StopFlag` check, 4 `settings_title_*.json` fixtures, and `FakeGuiBackend.from_fixture_sequence()` (`65` tools / `61` declared unchanged) |
 | 17G | Title-row rule, faster polling, honest timeout reasons | Done | 2027-01-02 | Added median-height `extract_settings_title_row()` (`T=1.75`, top 35%, topmost row, `loading` state), fixed light-mode `want_probe` full-tree probing bug, added HWND/PID cache + 10s budget + 3s confirmation extension + `unconfirmed_timeout`, added `bluetooth` `landing=["Devices"]`, `--overwrite` guard on `--save`, 4 new fixtures, and per-poll timing diagnostics (`65` tools / `61` declared unchanged) |
 | 17H | Settings verification TypeError fix, cheap confirming poll | Done | 2027-01-02 | Fixed `GuiBackend.is_window_handle_alive()` 2-arg `verify_window_identity(hwnd, pid)` `TypeError`, added `_RealTypedGuiBackend` + contract test, added `prune_top_ratio=0.35` + `read_counter` (`reads=<n>`), added `reread_title_row_elements()` cheap confirming poll with stale fallback, and added dev traceback/`data/last_verify_error.txt` with tool-path `WARNING` log and zero message leak (`65` tools / `61` declared unchanged) |
+| 18A | Model-driven GUI task loop (dry run first) | Done | 2027-01-02 | Added general `loca/core/gui_loop.py` (no app/setting names), `QuotaGuard.can_fit()`, `--agent-demo [--act] [--max-steps N]`, strict JSON action parser ignoring unknown fields, `<untrusted_screen_data>` observations (`<= 25` controls / `12` toggles), postcondition verification, interactive toggle undo, metadata-only `data/agent_log.jsonl`, and 9 tests (`65` tools / `61` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

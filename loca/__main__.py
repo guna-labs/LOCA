@@ -1309,6 +1309,113 @@ def run_gui_dump_menu(
     return 0
 
 
+def run_agent_demo(
+    goal: str,
+    config: Settings,
+    *,
+    act: bool = False,
+    max_steps: int = 6,
+    backend: Any | None = None,
+    executor: Any | None = None,
+    provider: Any | None = None,
+    quota_guard: Any | None = None,
+    consent_store: Any | None = None,
+    output_fn: Callable[[str], None] | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    log_path: Path | None = None,
+) -> int:
+    """Dev command: run the model-driven GUI task loop (dry run by default; --act executes actions)."""
+    from loca.agents.gui_actions import GuiActionExecutor
+    from loca.agents.gui_backend import GuiBackend
+    from loca.agents.system_windows import SystemWindowsAgent
+    from loca.core.gui_loop import run_gui_loop, undo_last_task
+    from loca.core.llm_client import build_provider
+    from loca.core.quota import QuotaGuard
+    from loca.safety.stop import StopFlag
+    from loca.utils.consent import ConsentStore
+
+    emit = output_fn or print
+    store = consent_store if consent_store is not None else ConsentStore()
+
+    if not config.brain.screen_control_enabled:
+        emit("Cannot run --agent-demo: screen_reading_disabled")
+        return 1
+    if not store.has_screen_consent():
+        emit("Cannot run --agent-demo: no_screen_consent")
+        return 1
+    if act:
+        if not config.brain.gui_actions_enabled:
+            emit("Cannot run --agent-demo --act: gui_actions_disabled")
+            return 1
+        if not store.has_gui_consent():
+            if not ensure_gui_consent_cli(store, input_fn=input_fn, output_fn=emit):
+                return 1
+
+    be = backend if backend is not None else GuiBackend(
+        title_apps=config.brain.screen_title_apps,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    sf = StopFlag()
+    ex = executor if executor is not None else GuiActionExecutor(
+        be,
+        gui_actions_enabled=bool(act and config.brain.gui_actions_enabled),
+        gui_input_mode=config.brain.gui_input_mode,
+        consent_store=store,
+        stop_flag=sf,
+        output_fn=emit,
+        blocked_apps=config.brain.screen_blocked_apps,
+    )
+    qg = quota_guard if quota_guard is not None else QuotaGuard(
+        max_calls_per_minute=config.brain.max_calls_per_minute,
+        max_calls_per_day=config.brain.max_calls_per_day,
+        max_tokens_per_minute=config.brain.max_tokens_per_minute,
+        max_tokens_per_day=config.brain.max_tokens_per_day,
+    )
+    import os as _os
+    groq_key = _os.environ.get("GROQ_API_KEY", "").strip()
+    prov = provider if provider is not None else build_provider(
+        config.brain.provider,
+        api_key=groq_key,
+        model=config.brain.model,
+        timeout_seconds=config.brain.timeout_seconds,
+    )
+    win_agent = SystemWindowsAgent(
+        screen_control_enabled=config.brain.screen_control_enabled,
+        consent_store=store,
+        gui_backend=be,
+        stop_flag=sf,
+    )
+    osp_handler = next(t for t in win_agent.tools() if t.name == "open_settings_page").handler
+
+    def _confirm(prompt_text: str) -> str:
+        emit(prompt_text)
+        return _read_line_with_timeout("confirm (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or ""
+
+    res = run_gui_loop(
+        goal,
+        backend=be,
+        executor=ex,
+        provider=prov,
+        quota_guard=qg,
+        open_settings_fn=lambda page: osp_handler(page=page),
+        stop_flag=sf,
+        confirm_fn=_confirm,
+        output_fn=emit,
+        act=bool(act),
+        max_steps=max(1, int(max_steps)),
+        log_path=log_path,
+    )
+    emit(f"STATUS: {res.status} ({res.stop_reason}) | calls={res.model_calls} | tokens={res.tokens_used}")
+    if res.answer:
+        emit(f"ANSWER: {res.answer}")
+
+    if act and res.undo_stack:
+        ans = (_read_line_with_timeout("Undo the last task? (yes/no)> ", timeout_seconds=30.0, input_fn=input_fn) or "").strip().lower()
+        if ans == "yes":
+            undo_last_task(res.undo_stack, ex, be, confirm_fn=_confirm, output_fn=emit)
+    return 0 if res.status in ("verified", "finished", "dry_run") else 1
+
+
 def main(lock_path: Any | None = None) -> int:
     parser = argparse.ArgumentParser(description="LOCA - Local Operating & Computer Assistant")
     parser.add_argument(
@@ -1345,6 +1452,24 @@ def main(lock_path: Any | None = None) -> int:
         default=None,
         metavar="PATH",
         help="With --screen-dump, save JSON dump. With --gui-dump-control, save fixture under tests\\fixtures\\ui\\.",
+    )
+    parser.add_argument(
+        "--agent-demo",
+        type=str,
+        default=None,
+        metavar="GOAL",
+        help="Developer check: run the model-driven GUI loop for GOAL (dry run by default; add --act to execute).",
+    )
+    parser.add_argument(
+        "--act",
+        action="store_true",
+        help="With --agent-demo, execute actions through the safety gate and consents (default is dry run).",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=6,
+        help="With --agent-demo, maximum loop steps (default 6).",
     )
     parser.add_argument(
         "--gui-demo",
@@ -1563,6 +1688,9 @@ def main(lock_path: Any | None = None) -> int:
                 out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
                 print(f"Saved screen dump to {out_path}")
             return 0
+
+        if args.agent_demo is not None:
+            return run_agent_demo(args.agent_demo, config, act=bool(args.act), max_steps=int(args.max_steps))
 
         if args.gui_demo or args.gui_demo_toggle is not None or args.gui_dump_menu is not None or args.gui_dump_control is not None or args.settings_verify_demo is not None:
             if args.settings_verify_demo is not None:
