@@ -1324,7 +1324,7 @@ def run_agent_stats(
     log_path: Path | None = None,
     output_fn: Callable[[str], None] | None = None,
 ) -> int:
-    """Read-only summary from data/agent_log.jsonl including schema_version 2 verdicts (never prints goal text)."""
+    """Read-only summary from data/agent_log.jsonl including schema_version 1/2/3 & tier x verdict matrix."""
     import json as _json
 
     emit = output_fn or print
@@ -1349,6 +1349,7 @@ def run_agent_stats(
 
     by_reason: dict[str, int] = {}
     tier_counts: dict[str, int] = {}
+    tier_matrix: dict[str, dict[str, int]] = {}
     verdict_counts: dict[str, int] = {"yes": 0, "no": 0, "skip": 0}
     verified_cnt = 0
     not_verified_cnt = 0
@@ -1356,9 +1357,15 @@ def run_agent_stats(
     false_verified = 0
     missed = 0
     unlabelled = 0
+    v1_count = 0
     v2_calls = 0
     v2_tokens = 0
     v2_count = 0
+    v3_calls = 0
+    v3_tokens = 0
+    v3_count = 0
+    v3_fv = 0
+    v3_missed = 0
 
     for r in rows:
         sr = str(r.get("stop_reason") or "unknown")
@@ -1373,35 +1380,64 @@ def run_agent_stats(
             not_verified_cnt += 1
         if r.get("acted"):
             acted_cnt += 1
-        if r.get("schema_version") == 2:
-            v2_count += 1
-            v2_calls += int(r.get("model_calls", 0) or 0)
-            v2_tokens += int(r.get("estimated_tokens", 0) or 0)
+        sv = int(r.get("schema_version", 1) or 1)
+        if sv >= 2:
+            mc_r = int(r.get("model_calls", 0) or 0)
+            tk_r = int(r.get("estimated_tokens", 0) or 0)
+            if sv == 2:
+                v2_count += 1
+                v2_calls += mc_r
+                v2_tokens += tk_r
+            elif sv == 3:
+                v3_count += 1
+                v3_calls += mc_r
+                v3_tokens += tk_r
             t_key = tier_str or "none"
             tier_counts[t_key] = tier_counts.get(t_key, 0) + 1
-            vd = str(r.get("verdict") or "skip").lower()
+            raw_vd = r.get("verdict")
+            vd_col = str(raw_vd).lower() if raw_vd else "none"
+            if vd_col not in ("yes", "no", "skip", "none"):
+                vd_col = "skip"
+            row_m = tier_matrix.setdefault(t_key, {"yes": 0, "no": 0, "skip": 0, "none": 0})
+            row_m[vd_col] += 1
+            vd = str(raw_vd or "skip").lower()
             if vd not in verdict_counts:
                 vd = "skip"
             verdict_counts[vd] += 1
             if is_ver and vd == "no":
                 false_verified += 1
+                if sv == 3:
+                    v3_fv += 1
             if (not is_ver) and vd == "yes":
                 missed += 1
+                if sv == 3:
+                    v3_missed += 1
         else:
+            v1_count += 1
             unlabelled += 1
 
     n = len(rows)
     emit(f"Agent tasks: {n} | acted={acted_cnt} | verified={verified_cnt} | not_verified={not_verified_cnt} | unlabelled={unlabelled}")
+    emit(f"By schema: v1={v1_count} | v2={v2_count} | v3={v3_count}")
     if v2_count:
         emit(f"v2 mean calls={v2_calls / v2_count:.2f} | v2 mean tokens={v2_tokens / v2_count:.1f}")
     else:
         emit("v2 mean calls=0.00 | v2 mean tokens=0.0")
+    if v3_count:
+        emit(f"v3 mean calls={v3_calls / v3_count:.2f} | v3 mean tokens={v3_tokens / v3_count:.1f}")
+    else:
+        emit("v3 mean calls=0.00 | v3 mean tokens=0.0")
     emit(
         f"Verdicts: yes={verdict_counts['yes']} no={verdict_counts['no']} skip={verdict_counts['skip']} "
-        f"| FALSE-VERIFIED={false_verified} | MISSED={missed}"
+        f"| FALSE-VERIFIED={false_verified} (v3={v3_fv}) | MISSED={missed} (v3={v3_missed})"
     )
     if tier_counts:
         emit("By tier: " + ", ".join(f"{k}={v}" for k, v in sorted(tier_counts.items())))
+    if tier_matrix:
+        emit("Tier x verdict:")
+        for tk in sorted(tier_matrix):
+            rm = tier_matrix[tk]
+            emit(f"  {tk}: yes={rm['yes']} no={rm['no']} skip={rm['skip']} none={rm['none']}")
     emit("By stop reason: " + ", ".join(f"{k}={v}" for k, v in sorted(by_reason.items())))
     emit("Last 10 tasks:")
     for r in rows[-10:]:
@@ -1410,7 +1446,8 @@ def run_agent_stats(
         sc = len(list(r.get("steps") or ()))
         mc = int(r.get("model_calls", 0) or 0)
         st = str(r.get("status") or r.get("stop_reason") or "")
-        vd_s = f" | verdict={r.get('verdict')}" if r.get("schema_version") == 2 else ""
+        sv = int(r.get("schema_version", 1) or 1)
+        vd_s = f" | verdict={r.get('verdict')}" if sv >= 2 else ""
         emit(f"  {ts} | goal_len={gl} | steps={sc} | calls={mc} | {st}{vd_s}")
     return 0
 

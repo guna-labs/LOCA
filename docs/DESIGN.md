@@ -594,3 +594,13 @@ Reverted in Prompt 13Z (13-REVERT) on 2026-12-16 by the user's decision; restore
 
 
 
+
+
+## Prompt 18F: RoleKey Identity, Capability Checks, Confirmation with State
+
+- **RoleKey identity (excluding rectangle, name, and state):** `RoleKey = (control_type, class_name, automation_id, ancestor_chain, sibling_ordinal)`. Rectangle, label, and toggle state are excluded so a two-state button that flips label and resizes stays the same control after an action. `resolve_after_control()` tries `RuntimeId` first, then `RoleKey` fallback (never snapshot `id`), distinguishing `control gone` (0 matches) from `ambiguous identity` (>1 matches).
+- **Navigation redefinition:** Navigation is now strictly heading leaf changed, new top-level window appeared, acted control `gone`, or window HWND changed. A label/state/rect change on the same control found by role with an unchanged heading is NOT navigation.
+- **Evidence tiers with printed evidence:** `verified (state: OFF -> ON)` and `verified (label: 'Turn on now' -> 'Turn off now')`. `final: true` is accepted when verified in tier `state`, `label`, or `navigation`.
+- **Capability checks before confirmation:** The loop rejects impossible `toggle` (no Toggle pattern, listing `SWITCHES`), non-clickable `click`, and `expect state(...)` on non-state controls before any ASK prompt.
+- **Declined-action memory & alias hints:** Refused/cancelled actions (`(RoleKey, kind)`) are not asked again in the same task (`declined earlier`). Non-switch controls sharing a switch's normalized name get `(same name as SWITCH id N)`.
+- **Log schema_version=3, stats matrix, token control:** Acted steps log `expect`, `name_before`/`name_after`, `state_before`/`state_after`, `tier`, and `evidence` (never goal text). `--agent-stats` separates `v1`/`v2`/`v3`, prints a `tier x verdict` matrix, and tracks `FALSE-VERIFIED`/`MISSED` (`v3` counts included). History compacts to the last 4 steps (`<= 120` chars each), with a `token warning` above 4000 tokens.

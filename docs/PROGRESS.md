@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 65
 - Declared count: 61
-- Current snapshot ID: 18E
-- Current phase: Prompt 18E (element identity, evidence tiers, safe undo, human verdicts)
+- Current snapshot ID: 18F
+- Current phase: Prompt 18F (role identity, capability checks, confirmation with state)
 
 ## Prompt Roadmap
 
@@ -75,6 +75,7 @@
 | 18C | Agent loop privacy policy, effect report, honest status | Done | 2027-01-02 | Added single-source `loca/core/app_policy.py` (browsers and non-title-allowed apps unreadable by agent loop and `use_screen`), Call 1 window-list-only, auto-observe after safe navigation/actions, LOCA-observed `effect:` report, honest `"finished (verified)"`/`"finished (NOT VERIFIED)"` status (`"Model says:"` + `"LOCA observed:"`), concise `<= 450`-token prompt, dry-run safe navigation, two-state click undo, and 7 tests (`65` tools / `61` declared unchanged) |
 | 18D | Click reply repair, finish evidence, Explorer class policy, agent stats | Done | 2027-01-02 | Added concrete JSON examples (`<= 520` tokens), shape-lenient parser + 2 repair attempts + key/type diagnostics, `finish` `evidence` verification, sequential step numbering, single finish print, `--verbose`, `CabinetWClass`-only Explorer policy (`GetClassNameW` fallback), `--agent-stats`, and 8 tests (`65` tools / `61` declared unchanged) |
 | 18E | Element identity, evidence tiers, safe undo, human verdicts | Done | 2027-01-02 | Added `RuntimeId`/fingerprint element identity (`gui_backend.py`), navigation & new-window detection (`WARNING: this action opened <proc>`), evidence tiers (`state`/`label`/`navigation`/`NOT VERIFIED`), `final`-as-request, grouped observations (`SWITCHES`/`BUTTONS`/`LINKS`/`OTHER`), identity-only safe undo + `Hyperlink` refusal, enriched ASK prompts, `schema_version=2` human verdicts + `--agent-stats` `FALSE-VERIFIED`/`MISSED`, and 6 tests (`65` tools / `61` declared unchanged) |
+| 18F | Role identity, capability checks, confirmation with state | Done | 2027-01-02 | Replaced rect fingerprint with `RoleKey` (type, class, aid, ancestors, sibling ordinal) + `RuntimeId`-first fallback, redefined navigation, printed tier evidence (`verified (label: ...)`, `verified (state: ...)`), added capability checks before ASK, declined-action memory, toggle confirmation with current/expected state, switch alias hints, compact 4-step history + token warning, `schema_version=3` log + `tier x verdict` matrix in `--agent-stats`, and 9 tests (`65` tools / `61` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

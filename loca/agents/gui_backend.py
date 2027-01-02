@@ -705,6 +705,7 @@ class ControlInfo:
     patterns: tuple[str, ...] = ()
     runtime_id: tuple[int, ...] | None = None
     fingerprint: str = ""
+    role_key: str = ""
 
 
 def read_runtime_id(node: Any) -> tuple[int, ...] | None:
@@ -723,27 +724,103 @@ def read_runtime_id(node: Any) -> tuple[int, ...] | None:
     return None
 
 
+def _role_part(ctrl: Any) -> tuple[str, str, str]:
+    ctype = str(getattr(ctrl, "control_type", "") or "").strip().lower()
+    cls = str(getattr(ctrl, "class_name", "") or "").strip()
+    aid = str(getattr(ctrl, "automation_id", "") or "").strip()
+    return (ctype, cls, aid)
+
+
+def build_role_key(
+    ctrl: Any,
+    *,
+    ancestors: Sequence[tuple[str, str, str]] = (),
+    ordinal: int | None = None,
+) -> str:
+    """Builds a stable RoleKey: (type, class, aid, ancestor chain, sibling ordinal).
+
+    Excludes rectangle, name, and toggle_state so two-state buttons that flip
+    label and resize stay the same control.
+    """
+    ctype, cls, aid = _role_part(ctrl)
+    anc_str = "/".join(f"{t}:{c}:{a}" for t, c, a in ancestors)
+    ord_val = int(ordinal) if ordinal is not None else int(getattr(ctrl, "sibling_index", 0) or 0)
+    return f"rk:{ctype}|{cls}|{aid}|{anc_str}|{ord_val}"
+
+
+def assign_role_keys_from_parents(
+    controls: Sequence[ControlInfo],
+    parent_map: dict[int, int | None],
+) -> list[ControlInfo]:
+    """Attaches RoleKeys computed from parent_map (ancestor chain + sibling ordinal)."""
+    from dataclasses import replace as _replace
+
+    by_id: dict[int, ControlInfo] = {int(c.ctrl_id): c for c in controls if c.ctrl_id is not None}
+    sib_counts: dict[tuple[int | None, tuple[str, str, str]], int] = {}
+    out: list[ControlInfo] = []
+    for c in controls:
+        cid = int(c.ctrl_id) if c.ctrl_id is not None else None
+        pid = parent_map.get(cid) if cid is not None else None
+        role = _role_part(c)
+        sib_key = (pid, role)
+        ordinal = sib_counts.get(sib_key, 0)
+        sib_counts[sib_key] = ordinal + 1
+        ancestors: list[tuple[str, str, str]] = []
+        seen: set[int] = set()
+        cur_p = pid
+        while cur_p is not None and cur_p not in seen:
+            seen.add(cur_p)
+            pc = by_id.get(cur_p)
+            if pc is None:
+                break
+            ancestors.append(_role_part(pc))
+            cur_p = parent_map.get(cur_p)
+        ancestors.reverse()
+        rk = build_role_key(c, ancestors=ancestors, ordinal=ordinal)
+        out.append(_replace(c, sibling_index=ordinal, role_key=rk))
+    return out
+
+
 def control_fingerprint(ctrl: Any, *, parent_types: Sequence[str] = ()) -> str:
-    """Builds a stable identity string from RuntimeId (if present) or structural fingerprint."""
+    """Builds a stable identity string from RuntimeId (if present) or RoleKey (never rect/name/state)."""
     rid = getattr(ctrl, "runtime_id", None)
     if rid:
         return "rid:" + ",".join(str(int(x)) for x in rid)
+    rk = getattr(ctrl, "role_key", "")
+    if rk:
+        return str(rk)
     fp = getattr(ctrl, "fingerprint", "")
     if fp:
         return str(fp)
-    ctype = str(getattr(ctrl, "control_type", "") or "").strip().lower()
-    aid = str(getattr(ctrl, "automation_id", "") or "").strip()
-    cls = str(getattr(ctrl, "class_name", "") or "").strip()
-    rect = getattr(ctrl, "rect", None)
-    r_str = ",".join(str(int(x)) for x in rect) if isinstance(rect, tuple) and len(rect) == 4 else ""
-    p_str = "/".join(str(p).strip().lower() for p in parent_types)
-    return f"fp:{ctype}|{aid}|{cls}|{r_str}|{p_str}"
+    anc = tuple((str(p).strip().lower(), "", "") for p in parent_types)
+    return build_role_key(ctrl, ancestors=anc)
+
+
+def find_controls_by_role(role_key: str, controls: Sequence[Any]) -> list[Any]:
+    """Returns all controls in a fresh observation matching role_key (never numeric id)."""
+    if not role_key:
+        return []
+    matches: list[Any] = []
+    for c in controls:
+        crk = getattr(c, "role_key", "") or build_role_key(c)
+        if crk == role_key:
+            matches.append(c)
+    return matches
 
 
 def find_control_by_identity(identity: str, controls: Sequence[Any]) -> Any | None:
-    """Finds a control in a fresh observation strictly by RuntimeId/fingerprint (never numeric id)."""
+    """Finds a single control in a fresh observation by RuntimeId or RoleKey (never numeric id)."""
     if not identity:
         return None
+    if identity.startswith("rid:"):
+        for c in controls:
+            rid = getattr(c, "runtime_id", None)
+            if rid and ("rid:" + ",".join(str(int(x)) for x in rid)) == identity:
+                return c
+        return None
+    if identity.startswith("rk:"):
+        matches = find_controls_by_role(identity, controls)
+        return matches[0] if len(matches) == 1 else None
     for c in controls:
         if control_fingerprint(c) == identity:
             return c
@@ -2838,6 +2915,7 @@ class FakeGuiBackend:
                 class_name=str(item.get("class") or ""),
                 patterns=tuple(raw_pats),
             ))
+        ctrls = assign_role_keys_from_parents(ctrls, parent_map)
         win = window or WindowInfo(
             title="Settings",
             process_name="SystemSettings.exe",
@@ -3452,6 +3530,7 @@ class FakeGuiBackend:
             patterns=ctrl.patterns,
             runtime_id=ctrl.runtime_id,
             fingerprint=ctrl.fingerprint,
+            role_key=ctrl.role_key,
         )
         self.actions_log.append({"kind": "toggle", "id": control_id, "real": used_real, "after": new_state})
         self._run_hook("toggle", control_id)

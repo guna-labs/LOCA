@@ -21,9 +21,11 @@ from loca.agents.gui_actions import GuiAction, GuiActionExecutor, GuiActionResul
 from loca.agents.gui_backend import (
     ControlInfo,
     WindowInfo,
+    build_role_key,
     control_fingerprint,
     extract_settings_title_row,
     find_control_by_identity,
+    find_controls_by_role,
 )
 from loca.core.app_policy import can_list, can_read_for_agent, can_title
 from loca.safety.stop import StopFlag
@@ -31,13 +33,16 @@ from loca.safety.stop import StopFlag
 MAX_OBS_CONTROLS = 25
 MAX_OBS_TOGGLES = 12
 MAX_NAME_LEN = 40
+MAX_HISTORY_STEPS = 4
+MAX_HISTORY_LINE_CHARS = 120
+TOKEN_WARNING_THRESHOLD = 4000
 MAX_REPAIR_ATTEMPTS = 2
 MAX_VERBOSE_REPLY_CHARS = 300
 DEFAULT_MAX_STEPS = 6
 DEFAULT_MAX_CALLS = 6
 DEFAULT_WALL_SECONDS = 90.0
 DEFAULT_QUOTA_WAIT_SECONDS = 25.0
-AGENT_LOG_SCHEMA_VERSION = 2
+AGENT_LOG_SCHEMA_VERSION = 3
 
 ALLOWED_POSTCONDITIONS: frozenset[str] = frozenset({
     "name_changed",
@@ -91,6 +96,12 @@ class LoopStep:
     reason: str = ""
     effect: str = ""
     undo_info: dict[str, Any] | None = None
+    expect: str = ""
+    name_before: str = ""
+    name_after: str = ""
+    state_before: str = ""
+    state_after: str = ""
+    evidence: str = ""
 
 
 @dataclass
@@ -116,6 +127,40 @@ def _has_toggle(ctrl: ControlInfo) -> bool:
         return True
     pats = tuple(getattr(ctrl, "patterns", ()) or ())
     return any("toggle" in str(p).lower() for p in pats)
+
+
+def _is_clickable(ctrl: ControlInfo) -> bool:
+    pats = tuple(getattr(ctrl, "patterns", ()) or ())
+    low = " ".join(str(p).lower() for p in pats)
+    return any(k in low for k in ("invoke", "expandcollapse", "selectionitem", "toggle")) or ctrl.toggle_state is not None
+
+
+def _control_role_key(ctrl: ControlInfo) -> str:
+    return getattr(ctrl, "role_key", "") or build_role_key(ctrl)
+
+
+def resolve_after_control(
+    before_ctrl: ControlInfo,
+    after_controls: Sequence[ControlInfo],
+) -> tuple[ControlInfo | None, str]:
+    """Re-finds the acted control: RuntimeId first, then RoleKey fallback. NEVER snapshot id.
+
+    Returns (control_or_none, status) where status is 'ok', 'control gone', or 'ambiguous identity'.
+    """
+    rid = getattr(before_ctrl, "runtime_id", None)
+    if rid:
+        rid_matches = [c for c in after_controls if getattr(c, "runtime_id", None) == rid]
+        if len(rid_matches) == 1:
+            return rid_matches[0], "ok"
+        if len(rid_matches) > 1:
+            return None, "ambiguous identity"
+    rk = _control_role_key(before_ctrl)
+    matches = find_controls_by_role(rk, after_controls)
+    if len(matches) == 1:
+        return matches[0], "ok"
+    if len(matches) > 1:
+        return None, "ambiguous identity"
+    return None, "control gone"
 
 
 def _pattern_flags(ctrl: ControlInfo) -> str:
@@ -285,12 +330,21 @@ def build_observation(
     chosen_ot = [c for _p, c in other_raw[:rem]]
 
     valid_ids: set[int] = set()
+    switch_names: dict[str, int] = {}
+    for c in chosen_sw:
+        nm_norm = str(c.name or "").replace("\r", " ").replace("\n", " ").strip().lower()
+        if nm_norm and c.ctrl_id is not None and nm_norm not in switch_names:
+            switch_names[nm_norm] = int(c.ctrl_id)
 
-    def _fmt_ctrl(c: ControlInfo) -> str:
+    def _fmt_ctrl(c: ControlInfo, *, is_switch: bool = False) -> str:
         valid_ids.add(int(c.ctrl_id))  # type: ignore[arg-type]
-        nm = str(c.name or "").replace("\r", " ").replace("\n", " ").strip()[:MAX_NAME_LEN]
+        nm_full = str(c.name or "").replace("\r", " ").replace("\n", " ").strip()
+        nm = nm_full[:MAX_NAME_LEN]
         st = str(c.toggle_state).upper() if c.toggle_state is not None else "-"
-        return f"  {c.ctrl_id}|{c.control_type}|{nm}|{st}|{_pattern_flags(c)}"
+        hint = ""
+        if not is_switch and nm_full.lower() in switch_names:
+            hint = f" (same name as SWITCH id {switch_names[nm_full.lower()]})"
+        return f"  {c.ctrl_id}|{c.control_type}|{nm}|{st}|{_pattern_flags(c)}{hint}"
 
     for header, grp in (
         ("SWITCHES:", chosen_sw),
@@ -300,8 +354,9 @@ def build_observation(
     ):
         if grp:
             lines.append(header)
+            is_sw = header == "SWITCHES:"
             for c in grp:
-                lines.append(_fmt_ctrl(c))
+                lines.append(_fmt_ctrl(c, is_switch=is_sw))
     lines.append("</untrusted_screen_data>")
     return "\n".join(lines), valid_ids
 
@@ -467,21 +522,24 @@ def evaluate_postcondition(
             return False, "NOT VERIFIED (weak evidence)", f"element gone"
         return False, "NOT VERIFIED (weak evidence)", f"element still present"
 
-    # state / name_changed MUST resolve strictly by identity!
+    # state / name_changed MUST resolve strictly by RuntimeId -> RoleKey (never numeric id)!
     eid = int(expect["id"])
     bc = before_controls.get(eid)
     if bc is None:
-        return False, "NOT VERIFIED (control replaced)", "original control missing"
-    ident = control_fingerprint(bc)
-    ac = find_control_by_identity(ident, after_controls)
+        return False, "NOT VERIFIED (control gone)", "original control missing"
+    ac, res_status = resolve_after_control(bc, after_controls)
     if ac is None:
-        return False, "NOT VERIFIED (control replaced)", "control replaced"
+        if res_status == "ambiguous identity":
+            return False, "NOT VERIFIED (ambiguous identity)", "ambiguous identity"
+        return False, "NOT VERIFIED (control gone)", "control gone"
 
     if kind == "state":
         want = str(expect["value"]).upper()
+        b_st = str(bc.toggle_state or "").upper()
         got = str(ac.toggle_state or "").upper()
+        ev_txt = f"state {b_st} -> {got}" if (b_st and got and b_st != got) else f"state is {got or 'UNKNOWN'}"
         if got == want:
-            return True, "verified (state)", f"state is {got}"
+            return True, "verified (state)", ev_txt
         return False, "NOT VERIFIED (state mismatch)", f"state is {got or 'UNKNOWN'}, expected {want}"
 
     if kind == "name_changed":
@@ -508,7 +566,7 @@ def _append_agent_log(
     verdict: str = "skip",
     opened_processes: Sequence[str] = (),
 ) -> None:
-    """Append schema_version=2 metadata-only JSONL entry (no goal text, no raw replies, no text values)."""
+    """Append schema_version=3 metadata-only JSONL entry (no goal text, no raw replies, no text values)."""
     try:
         entry = {
             "schema_version": AGENT_LOG_SCHEMA_VERSION,
@@ -523,8 +581,14 @@ def _append_agent_log(
                 {
                     "kind": st.action,
                     "control_name": st.control_name[:MAX_NAME_LEN],
+                    "expect": str(st.expect)[:40],
+                    "name_before": str(st.name_before)[:MAX_NAME_LEN],
+                    "name_after": str(st.name_after)[:MAX_NAME_LEN],
+                    "state_before": str(st.state_before)[:12],
+                    "state_after": str(st.state_after)[:12],
                     "verified": bool(st.verified),
                     "tier": st.tier,
+                    "evidence": str(st.evidence)[:80],
                     "effect": st.effect[:80],
                 }
                 for st in steps
@@ -541,7 +605,7 @@ def _append_agent_log(
 
 
 def append_verdict_to_log(log_path: Path, verdict: str) -> None:
-    """Updates the last schema_version=2 record in agent_log.jsonl with the human verdict."""
+    """Updates the last schema_version>=2 record in agent_log.jsonl with the human verdict."""
     try:
         if not log_path.exists():
             return
@@ -549,7 +613,7 @@ def append_verdict_to_log(log_path: Path, verdict: str) -> None:
         if not lines:
             return
         last = json.loads(lines[-1])
-        if isinstance(last, dict) and last.get("schema_version") == AGENT_LOG_SCHEMA_VERSION:
+        if isinstance(last, dict) and int(last.get("schema_version", 1)) >= 2:
             last["verdict"] = verdict
             lines[-1] = json.dumps(last)
             log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -705,8 +769,11 @@ def run_gui_loop(
     last_failed_key = ""
     last_effect = ""
     last_tier = ""
+    declined_keys: set[tuple[str, str]] = set()
 
     def _finish(status: str, answer: str, stop_reason: str, tier: str = "", eff: str = "") -> LoopResult:
+        if total_tokens > TOKEN_WARNING_THRESHOLD:
+            emit(f"token warning: task used {total_tokens} tokens (> {TOKEN_WARNING_THRESHOLD})")
         _append_agent_log(
             log_target,
             goal_length=len(goal),
@@ -826,7 +893,7 @@ def run_gui_loop(
                 heading_leaf=heading,
                 include_controls=include_controls,
             )
-            hist_block = "\n".join(history_lines[-5:]) if history_lines else "(none)"
+            hist_block = "\n".join(ln[:MAX_HISTORY_LINE_CHARS] for ln in history_lines[-MAX_HISTORY_STEPS:]) if history_lines else "(none)"
             user_prompt = f"GOAL: {goal}\nHISTORY:\n{hist_block}\nOBSERVATION:\n{obs_text}"
             est_tokens = max(1, (len(GUI_LOOP_SYSTEM_INSTRUCTION) + len(user_prompt)) // 4 + 100)
 
@@ -998,28 +1065,86 @@ def run_gui_loop(
 
             before_state = str(ctrl.toggle_state or "").upper() if (ctrl is not None and ctrl.toggle_state is not None) else ""
             before_heading = heading
+            before_hwnd = int(getattr(allowed_wins[selected_win_idx], "hwnd", 0) or 0) if (selected_win_idx is not None and selected_win_idx < len(allowed_wins)) else 0
             before_map = dict(by_id)
-            before_fps = {control_fingerprint(c) for c in ctrls}
             before_wins = _all_window_hwnds()
+            acted_rk = _control_role_key(ctrl) if ctrl is not None else ""
             acted_ident = control_fingerprint(ctrl) if ctrl is not None else ""
+
+            def _switches_hint() -> str:
+                sw_items = [
+                    f"{c.ctrl_id} '{str(c.name or '')[:MAX_NAME_LEN]}' {str(c.toggle_state or '').upper()}".strip()
+                    for c in ctrls
+                    if c.ctrl_id is not None and _has_toggle(c)
+                ][:6]
+                return ", ".join(sw_items) if sw_items else "(none)"
+
+            # 18F D: Capability checks BEFORE any confirmation
+            cap_err = ""
+            if ctrl is not None:
+                if act_kind == "toggle" and not _has_toggle(ctrl):
+                    cap_err = f"id {cid} has no toggle pattern. SWITCHES: {_switches_hint()}"
+                elif act_kind == "click" and not _is_clickable(ctrl):
+                    cap_err = f"id {cid} is not clickable"
+                elif act_kind == "click" and isinstance(parsed.get("expect"), dict) and parsed["expect"].get("kind") == "state":
+                    exp_id = int(parsed["expect"]["id"])
+                    exp_ctrl = by_id.get(exp_id)
+                    if exp_ctrl is None or not _has_toggle(exp_ctrl):
+                        cap_err = f"id {exp_id} has no state to verify. SWITCHES: {_switches_hint()}"
+            if cap_err:
+                sn = _next_step()
+                emit(f"step {sn}: rejected ({cap_err})")
+                steps.append(LoopStep(step=sn, action=act_kind, status="refused", control_name=cname, verified=False, reason=cap_err))
+                history_lines.append(f"s{sn}: rejected ({cap_err})"[:MAX_HISTORY_LINE_CHARS])
+                repair_attempts += 1
+                if repair_attempts > MAX_REPAIR_ATTEMPTS:
+                    return _finish("gave_up", f"Invalid action after {MAX_REPAIR_ATTEMPTS} repair attempts: {cap_err}", "repair_limit", last_tier, last_effect)
+                last_failed_key = f"cap:{act_kind}:{cid}"
+                continue
+
+            # 18F E: Declined-action memory (same RoleKey + action kind -> refuse without re-asking)
+            dec_key = (acted_rk, act_kind)
+            if acted_rk and dec_key in declined_keys:
+                sn = _next_step()
+                emit(f"step {sn}: {act_kind} '{cname}' refused (declined earlier)")
+                steps.append(LoopStep(step=sn, action=act_kind, status="refused", control_name=cname, verified=False, reason="declined earlier"))
+                history_lines.append(f"s{sn}: {act_kind} '{cname}' declined earlier"[:MAX_HISTORY_LINE_CHARS])
+                if last_failed_key == f"declined:{act_kind}:{cid}":
+                    return _finish("gave_up", "Action declined earlier by user.", "declined_earlier", last_tier, last_effect)
+                last_failed_key = f"declined:{act_kind}:{cid}"
+                continue
+
+            # 18F F: Confirmation extra text for toggles (current & expected state)
+            confirm_extra = ""
+            if act_kind == "toggle" and ctrl is not None:
+                proc_lbl = str(getattr(allowed_wins[selected_win_idx], "process_name", "") or "unknown") if (selected_win_idx is not None and selected_win_idx < len(allowed_wins)) else "unknown"
+                if proc_lbl.lower() == "systemsettings.exe":
+                    proc_lbl = "Settings"
+                hd_part = f" (heading '{before_heading}')" if before_heading else ""
+                want_st = str(parsed["expect"]).upper()
+                cur_st = before_state or "UNKNOWN"
+                confirm_extra = f"toggle Switch '{cname}' in {proc_lbl}{hd_part}: currently {cur_st}, expected {want_st} (model's expectation)"
 
             sn = _next_step()
             exec_res: GuiActionResult = executor.execute(
                 GuiAction(kind=act_kind, snapshot_id=snap_id, control_id=cid),
                 confirm_fn=confirm_fn,
                 heading=before_heading,
+                confirm_extra=confirm_extra,
             )
             if not exec_res.ok:
+                if exec_res.decision == "ASK" and "cancelled" in str(exec_res.message or "").lower() and acted_rk:
+                    declined_keys.add(dec_key)
                 fail_key = f"{act_kind}:{cid}:{exec_res.reason}"
                 emit(f"step {sn}: {act_kind} '{cname}' refused/failed ({exec_res.reason})")
                 steps.append(LoopStep(step=sn, action=act_kind, status="refused", control_name=cname, verified=False, reason=exec_res.reason))
-                history_lines.append(f"s{sn}: {act_kind} '{cname}' refused ({exec_res.reason})")
+                history_lines.append(f"s{sn}: {act_kind} '{cname}' refused ({exec_res.reason})"[:MAX_HISTORY_LINE_CHARS])
                 if fail_key == last_failed_key:
                     return _finish("gave_up", f"Repeated failed step: {exec_res.reason}", "repeated_failure", last_tier, last_effect)
                 last_failed_key = fail_key
                 continue
 
-            # Fresh observation & window list for identity + navigation + new-window detection
+            # Fresh observation & window list for RoleKey identity + navigation + new-window detection
             allowed_wins = _list_allowed_windows()
             after_wins = _all_window_hwnds()
             new_win_objs = [w for h, w in after_wins.items() if h not in before_wins]
@@ -1028,17 +1153,20 @@ def run_gui_loop(
                     emit(f"WARNING: this action opened {nw.process_name}")
                     opened_processes.append(nw.process_name)
 
+            after_hwnd = 0
             if selected_win_idx is not None and selected_win_idx < len(allowed_wins):
+                after_hwnd = int(getattr(allowed_wins[selected_win_idx], "hwnd", 0) or 0)
                 snap_id, ctrls, heading, include_controls = _read_window_by_index(allowed_wins, selected_win_idx)
 
-            after_ctrl = find_control_by_identity(acted_ident, ctrls) if acted_ident else None
-            replaced = bool(acted_ident and after_ctrl is None)
-            after_fps = {control_fingerprint(c) for c in ctrls}
-            gone_ratio = (len(before_fps - after_fps) / len(before_fps)) if before_fps else 0.0
+            after_ctrl, after_status = resolve_after_control(ctrl, ctrls) if ctrl is not None else (None, "control gone")
+            gone_flag = after_status == "control gone"
+            ambig_flag = after_status == "ambiguous identity"
+            hwnd_changed = bool(before_hwnd and after_hwnd and after_hwnd != before_hwnd)
+            # 18F B: Navigation = heading changed, new window, acted control gone, or window hwnd changed
             navigated = bool(
                 (before_heading and heading and heading != before_heading)
-                or replaced
-                or gone_ratio > 0.50
+                or gone_flag
+                or hwnd_changed
                 or bool(new_win_objs)
             )
             effect_str, name_flipped = describe_effect(
@@ -1048,28 +1176,37 @@ def run_gui_loop(
                 after_heading=heading,
                 navigated=navigated,
                 new_windows=new_win_objs,
-                replaced=replaced,
+                replaced=False,
             )
+            if ambig_flag:
+                effect_str = "ambiguous identity"
             last_effect = effect_str
             emit(f"effect: {effect_str}")
 
+            after_name = str(getattr(after_ctrl, "name", "") or "") if after_ctrl is not None else ""
+            after_state = str(getattr(after_ctrl, "toggle_state", "") or "").upper() if (after_ctrl is not None and getattr(after_ctrl, "toggle_state", None) is not None) else ""
+
             if act_kind == "toggle":
                 want_state = str(parsed["expect"]).upper()
+                ev_txt = f"state {before_state} -> {after_state}" if (before_state and after_state and before_state != after_state) else f"state is {after_state or 'UNKNOWN'}"
                 if want_state == "NONE":
                     ver_ok = False
                     tier_lbl = "NOT VERIFIED (none)"
-                elif replaced:
+                elif ambig_flag:
                     ver_ok = False
-                    tier_lbl = "NOT VERIFIED (control replaced)"
+                    tier_lbl = "NOT VERIFIED (ambiguous identity)"
+                elif gone_flag:
+                    ver_ok = False
+                    tier_lbl = "NOT VERIFIED (control gone)"
                 else:
-                    got_state = str(getattr(after_ctrl, "toggle_state", "") or "").upper()
-                    if got_state == want_state:
+                    if after_state == want_state:
                         ver_ok = True
                         tier_lbl = "verified (state)"
                     else:
                         ver_ok = False
                         tier_lbl = "NOT VERIFIED (state mismatch)"
                 last_tier = tier_lbl
+                printed_tier = f"verified (state: {before_state or '?'} -> {after_state or '?'})" if tier_lbl == "verified (state)" else tier_lbl
                 undo_info = {
                     "kind": "toggle",
                     "control_type": str(getattr(ctrl, "control_type", "") or ""),
@@ -1082,12 +1219,17 @@ def run_gui_loop(
                     "opened_window": bool(new_win_objs),
                 }
                 undo_stack.append(undo_info)
-                emit(f"step {sn}: toggle '{cname}' ({tier_lbl})")
-                steps.append(LoopStep(step=sn, action="toggle", status="ok" if ver_ok else "failed", control_name=cname, verified=ver_ok, tier=tier_lbl, reason=effect_str, effect=effect_str, undo_info=undo_info))
-                history_lines.append(f"s{sn}: toggle '{cname}' ({tier_lbl}) | effect: {effect_str}")
+                emit(f"step {sn}: toggle '{cname}' ({printed_tier})")
+                steps.append(LoopStep(
+                    step=sn, action="toggle", status="ok" if ver_ok else "failed", control_name=cname,
+                    verified=ver_ok, tier=tier_lbl, reason=effect_str, effect=effect_str, undo_info=undo_info,
+                    expect=want_state, name_before=cname, name_after=after_name,
+                    state_before=before_state, state_after=after_state, evidence=ev_txt,
+                ))
+                history_lines.append(f"s{sn}: toggle '{cname}' ({printed_tier})"[:MAX_HISTORY_LINE_CHARS])
                 if parsed.get("final"):
                     if ver_ok and not navigated:
-                        return _finish(f"finished ({tier_lbl})", f"toggle '{cname}' ({effect_str})", "verified_final", tier_lbl, last_effect)
+                        return _finish(f"finished ({tier_lbl})", f"toggle '{cname}' ({printed_tier})", "verified_final", tier_lbl, last_effect)
                     emit(f"final ignored: {'navigated' if navigated else tier_lbl}")
                 last_failed_key = "" if ver_ok else f"toggle_verify:{cid}:{want_state}"
                 continue
@@ -1100,6 +1242,8 @@ def run_gui_loop(
                 navigated=navigated,
             )
             last_tier = tier_lbl
+            printed_tier = f"verified (label: {reason_v})" if tier_lbl == "verified (label)" else f"{tier_lbl}: {reason_v}"
+            exp_kind = str(parsed["expect"].get("kind", "none")) if isinstance(parsed.get("expect"), dict) else "none"
             undo_info = {
                 "kind": "click",
                 "control_type": str(getattr(ctrl, "control_type", "") or ""),
@@ -1113,12 +1257,17 @@ def run_gui_loop(
                 "not_undoable_reason": "" if (tier_lbl == "verified (label)" and not navigated and not new_win_objs) else reason_v,
             }
             undo_stack.append(undo_info)
-            emit(f"step {sn}: click '{cname}' ({tier_lbl}: {reason_v})")
-            steps.append(LoopStep(step=sn, action="click", status="ok" if ver_ok else "failed", control_name=cname, verified=ver_ok, tier=tier_lbl, reason=reason_v, effect=effect_str, undo_info=undo_info))
-            history_lines.append(f"s{sn}: click '{cname}' ({tier_lbl}) | effect: {effect_str}")
+            emit(f"step {sn}: click '{cname}' ({printed_tier})")
+            steps.append(LoopStep(
+                step=sn, action="click", status="ok" if ver_ok else "failed", control_name=cname,
+                verified=ver_ok, tier=tier_lbl, reason=reason_v, effect=effect_str, undo_info=undo_info,
+                expect=exp_kind, name_before=cname, name_after=after_name,
+                state_before=before_state, state_after=after_state, evidence=reason_v,
+            ))
+            history_lines.append(f"s{sn}: click '{cname}' ({printed_tier})"[:MAX_HISTORY_LINE_CHARS])
             if parsed.get("final"):
                 if ver_ok and tier_lbl in ("verified (state)", "verified (label)", "verified (navigation)") and (not navigated or tier_lbl == "verified (navigation)"):
-                    return _finish(f"finished ({tier_lbl})", f"click '{cname}' ({effect_str})", "verified_final", tier_lbl, last_effect)
+                    return _finish(f"finished ({tier_lbl})", f"click '{cname}' ({printed_tier})", "verified_final", tier_lbl, last_effect)
                 emit(f"final ignored: {'navigated' if navigated else tier_lbl}")
             last_failed_key = "" if ver_ok else f"click_verify:{cid}:{reason_v}"
 

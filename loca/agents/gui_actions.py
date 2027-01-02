@@ -206,6 +206,7 @@ class GuiActionExecutor:
         confirm_fn: Callable[[str], str] | None = None,
         heading: str = "",
         is_undo: bool = False,
+        confirm_extra: str = "",
     ) -> GuiActionResult:
         """Runs a single GUI action strictly through enabled/consent -> stale -> stop -> gate -> execute -> verify -> audit."""
         import time as _time
@@ -311,10 +312,13 @@ class GuiActionExecutor:
             hd_part = f" (heading '{heading}')" if heading else ""
             warn_part = ": this link may open a web page" if ctype_low == "hyperlink" else ""
             prefix = "Undo: " if is_undo else "GUI action requires confirmation: "
-            prompt = (
-                f"{prefix}{action.kind} {ctype_lbl} '{cname_norm}' in {proc_lbl}{hd_part}{warn_part} "
-                f"({gate.reason}). Type yes to run it. Anything else cancels."
-            )
+            if confirm_extra:
+                prompt = f"{prefix}{confirm_extra} ({gate.reason}). Type yes to run it. Anything else cancels."
+            else:
+                prompt = (
+                    f"{prefix}{action.kind} {ctype_lbl} '{cname_norm}' in {proc_lbl}{hd_part}{warn_part} "
+                    f"({gate.reason}). Type yes to run it. Anything else cancels."
+                )
             reply = ""
             if confirm_fn is not None:
                 try:

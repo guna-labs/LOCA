@@ -2663,3 +2663,24 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18F: Role identity, capability checks, confirmation with state (2027-01-02)
+
+### Created
+- tests/test_prompt_18f.py :: Added 9 tests covering two-state button label flip (2 calls, not navigation), navigation card + subpage button, switch polarity confirmation with current/expected state, RoleKey edge cases & no snapshot-id lookup, capability checks before ASK, declined-action memory, alias hint on real fixture, schema_version=3 log & stats matrix, and history compaction + token warning
+
+### Modified
+- data/agent_log.jsonl :: Appended by test_entrypoints main() smoke test (gitignored, not committed)
+- data/gui_log.jsonl :: Appended by test_entrypoints main() --act smoke test (gitignored, not committed)
+- docs/DESIGN.md :: Added Prompt 18F design note on RoleKey identity, navigation redefinition, printed tier evidence, capability checks, declined-action memory, alias hints, schema_version=3, and stats matrix
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18F and added Prompt 18F Done row (65 tools / 61 declared unchanged)
+- docs/SAFETY.md :: Added Prompt 18F note on confirmation showing current/expected state, capability safety, and what verified can/cannot prove
+- loca/__main__.py :: Upgraded run_agent_stats() to separate v1/v2/v3, print tier x verdict matrix, and report FALSE-VERIFIED/MISSED with v3 counts
+- loca/agents/gui_actions.py :: Added optional confirm_extra kwarg to execute() to carry current/expected state description for toggle confirmations
+- loca/agents/gui_backend.py :: Added role_key field on ControlInfo, build_role_key() (excludes rect/name/state), assign_role_keys_from_parents(), find_controls_by_role(), updated control_fingerprint()/find_control_by_identity() to RuntimeId-first with RoleKey fallback, and preserved role_key in FakeGuiBackend
+- loca/core/gui_loop.py :: Added resolve_after_control(), _is_clickable(), capability checks before ASK, declined-action memory, toggle confirmation state text, switch alias hint, redefined navigation, printed tier evidence, compact 4-step history + token warning (>4000), and schema_version=3 logging
+- tests/test_prompt_18e.py :: Updated 3 assertions for 18F control gone tier, RoleKey replaced-control distinction, and schema_version=3
+
+### Deleted
+- none

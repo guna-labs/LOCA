@@ -125,7 +125,7 @@ def test_reproduce_card_nav_final_ignored_then_toggle_verified_state(tmp_path: P
     joined = "\n".join(lines)
     assert "navigated to 'Night light'" in joined
     assert "final ignored: navigated" in joined
-    assert "NOT VERIFIED (control replaced)" in joined
+    assert "NOT VERIFIED (control gone)" in joined
     assert res.status == "finished (verified (state))"
     assert prov.calls == 3
 
@@ -133,11 +133,11 @@ def test_reproduce_card_nav_final_ignored_then_toggle_verified_state(tmp_path: P
 def test_evidence_tiers_and_finish_evidence(tmp_path: Path) -> None:
     b_sw = {5: ControlInfo("Button", "Sw", True, ctrl_id=5, toggle_state="OFF", runtime_id=(9, 5))}
     a_sw_on = [ControlInfo("Button", "Sw", True, ctrl_id=5, toggle_state="ON", runtime_id=(9, 5))]
-    a_sw_diff = [ControlInfo("Button", "Sw", True, ctrl_id=5, toggle_state="ON", runtime_id=(9, 999))]
+    a_sw_diff = [ControlInfo("Button", "Sw", True, ctrl_id=5, toggle_state="ON", class_name="DifferentControl", runtime_id=(9, 999))]
 
     assert evaluate_postcondition({"kind": "state", "id": 5, "value": "ON"}, before_controls=b_sw, after_controls=a_sw_on)[1] == "verified (state)"
-    assert evaluate_postcondition({"kind": "state", "id": 5, "value": "ON"}, before_controls=b_sw, after_controls=a_sw_diff)[1] == "NOT VERIFIED (control replaced)"
-    assert evaluate_postcondition({"kind": "name_changed", "id": 5}, before_controls=b_sw, after_controls=[ControlInfo("Button", "Renamed", True, ctrl_id=5, runtime_id=(9, 999))], navigated=False)[1] == "NOT VERIFIED (control replaced)"
+    assert evaluate_postcondition({"kind": "state", "id": 5, "value": "ON"}, before_controls=b_sw, after_controls=a_sw_diff)[1] == "NOT VERIFIED (control gone)"
+    assert evaluate_postcondition({"kind": "name_changed", "id": 5}, before_controls=b_sw, after_controls=[ControlInfo("Button", "Renamed", True, ctrl_id=5, class_name="DifferentControl", runtime_id=(9, 999))], navigated=False)[1] == "NOT VERIFIED (control gone)"
     assert evaluate_postcondition({"kind": "name_changed", "id": 5}, before_controls=b_sw, after_controls=[ControlInfo("Button", "Renamed", True, ctrl_id=5, runtime_id=(9, 5))], navigated=False)[1] == "verified (label)"
     assert evaluate_postcondition({"kind": "name_changed", "id": 5}, before_controls=b_sw, after_controls=[ControlInfo("Button", "Renamed", True, ctrl_id=5, runtime_id=(9, 5))], navigated=True)[1] == "NOT VERIFIED (navigated)"
     assert evaluate_postcondition({"kind": "heading", "value": "Display"}, before_controls=b_sw, after_controls=a_sw_on, after_heading="Display")[1] == "verified (navigation)"
@@ -254,7 +254,7 @@ def test_human_verdict_schema_v2_and_false_verified_missed_stats(tmp_path: Path)
     )
     append_verdict_to_log(log_p, "no")
     rec = json.loads(log_p.read_text(encoding="utf-8").strip().splitlines()[-1])
-    assert rec["schema_version"] == 2
+    assert rec["schema_version"] == 3
     assert rec["verdict"] == "no"
     assert "PRIVATE_GOAL_ABC" not in log_p.read_text(encoding="utf-8")
 
