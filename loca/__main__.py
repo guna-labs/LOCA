@@ -1365,20 +1365,25 @@ def run_agent_demo(
         output_fn=emit,
         blocked_apps=config.brain.screen_blocked_apps,
     )
+    groq_cfg = config.brain.providers.get("groq") if hasattr(config.brain, "providers") else None
+    groq_key = config.provider_keys.get("groq") if hasattr(config, "provider_keys") else ""
     qg = quota_guard if quota_guard is not None else QuotaGuard(
-        max_calls_per_minute=config.brain.max_calls_per_minute,
-        max_calls_per_day=config.brain.max_calls_per_day,
-        max_tokens_per_minute=config.brain.max_tokens_per_minute,
-        max_tokens_per_day=config.brain.max_tokens_per_day,
+        max_calls_per_minute=groq_cfg.max_calls_per_minute if groq_cfg else 8,
+        max_calls_per_day=groq_cfg.max_calls_per_day if groq_cfg else 150,
+        max_tokens_per_minute=groq_cfg.max_tokens_per_minute if groq_cfg else 7500,
+        max_tokens_per_day=groq_cfg.max_tokens_per_day if groq_cfg else 190000,
     )
-    import os as _os
-    groq_key = _os.environ.get("GROQ_API_KEY", "").strip()
-    prov = provider if provider is not None else build_provider(
-        config.brain.provider,
-        api_key=groq_key,
-        model=config.brain.model,
-        timeout_seconds=config.brain.timeout_seconds,
-    )
+    if provider is not None:
+        prov = provider
+    else:
+        provider_name = config.brain.provider if hasattr(config.brain, "provider") else "groq"
+        prov = build_provider(
+            provider_name,
+            api_key=groq_key or "",
+            model=groq_cfg.model if groq_cfg else "openai/gpt-oss-120b",
+            base_url=groq_cfg.base_url if groq_cfg else "https://api.groq.com/openai/v1",
+            timeout_seconds=config.brain.timeout_seconds,
+        )
     win_agent = SystemWindowsAgent(
         screen_control_enabled=config.brain.screen_control_enabled,
         consent_store=store,

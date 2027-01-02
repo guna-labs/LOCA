@@ -385,3 +385,40 @@ def test_cli_agent_demo_dry_run_default(tmp_path: Path) -> None:
     assert rc == 0
     assert any("[DRY RUN]" in ln for ln in lines)
     assert be.actions_log == []
+
+
+def test_cli_agent_demo_default_quota_and_provider_construction(tmp_path: Path) -> None:
+    """Locks down real BrainConfig/providers wiring (no AttributeError on max_calls_per_minute or model)."""
+    from loca.core.llm_client import BrainResult
+    from loca.utils.config import ProviderConfig
+
+    cfg = _make_settings(gui_on=True, screen_on=True)
+    cfg.brain.providers["groq"] = ProviderConfig(
+        model="openai/gpt-oss-120b",
+        base_url="https://api.groq.com/openai/v1",
+        max_calls_per_minute=8,
+        max_calls_per_day=150,
+        max_tokens_per_minute=7500,
+        max_tokens_per_day=190000,
+    )
+    be = FakeGuiBackend.from_fixture(FIXTURES_DIR / "display_night_light.json")
+    tc = next(c for c in be.controls.values() if c.class_name == "ToggleSwitch")
+    lines: list[str] = []
+    from unittest.mock import patch
+    from loca.core.quota import QuotaGuard
+
+    tmp_qg = QuotaGuard(usage_file=tmp_path / "usage.json")
+    with patch("loca.core.llm_client.GroqProvider.answer_text", return_value=BrainResult(ok=True, text=json.dumps({"action": "toggle", "id": tc.ctrl_id, "expect": "ON"}), tokens_used=100)):
+        rc = run_agent_demo(
+            "toggle item",
+            cfg,
+            act=False,
+            backend=be,
+            executor=_executor(be, tmp_path),
+            quota_guard=tmp_qg,
+            consent_store=_FakeConsent(screen=True, gui=True),
+            output_fn=lines.append,
+            log_path=tmp_path / "cli_real_cfg_log.jsonl",
+        )
+    assert rc == 0
+    assert any("[DRY RUN]" in ln for ln in lines)
