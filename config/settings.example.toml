@@ -101,9 +101,13 @@ screen_title_apps = [
 ]
 
 [brain.providers.groq]
+# Groq Free plan limits for openai/gpt-oss-120b as shown in the user's console on 2027-01-02;
+# limits are per organization and per model; check the console Limits page.
 model = "openai/gpt-oss-120b"
+# Optional ordered fallback list (smaller models may choose worse actions):
+# models = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 max_calls_per_minute = 8
-max_calls_per_day = 150
+max_calls_per_day = 90
 max_tokens_per_minute = 7500
 max_tokens_per_day = 190000
 

@@ -254,7 +254,7 @@ def test_human_verdict_schema_v2_and_false_verified_missed_stats(tmp_path: Path)
     )
     append_verdict_to_log(log_p, "no")
     rec = json.loads(log_p.read_text(encoding="utf-8").strip().splitlines()[-1])
-    assert rec["schema_version"] == 3
+    assert rec["schema_version"] == 4
     assert rec["verdict"] == "no"
     assert "PRIVATE_GOAL_ABC" not in log_p.read_text(encoding="utf-8")
 

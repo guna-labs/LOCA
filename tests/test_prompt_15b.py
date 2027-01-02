@@ -80,13 +80,13 @@ def _make_granted_consent(tmp_path: Path) -> ConsentStore:
 def test_call_cap_defaults_and_example_toml():
     cfg = ProviderConfig()
     assert cfg.max_calls_per_minute == 8
-    assert cfg.max_calls_per_day == 150
+    assert cfg.max_calls_per_day == 90
     assert cfg.max_tokens_per_minute == 7500
     assert cfg.max_tokens_per_day == 190000
 
     q = QuotaGuard()
     assert q.max_calls_per_minute == 8
-    assert q.max_calls_per_day == 150
+    assert q.max_calls_per_day == 90
     assert q.max_tokens_per_minute == 7500
     assert q.max_tokens_per_day == 190000
 
@@ -94,7 +94,7 @@ def test_call_cap_defaults_and_example_toml():
     data = tomllib.loads(example.read_text(encoding="utf-8"))
     groq = data["brain"]["providers"]["groq"]
     assert groq["max_calls_per_minute"] == 8
-    assert groq["max_calls_per_day"] == 150
+    assert groq["max_calls_per_day"] == 90
     assert groq["max_tokens_per_minute"] == 7500
     assert groq["max_tokens_per_day"] == 190000
 

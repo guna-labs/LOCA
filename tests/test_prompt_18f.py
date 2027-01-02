@@ -340,7 +340,7 @@ def test_log_schema_v3_and_stats_matrix(tmp_path: Path) -> None:
     raw = lp.read_text(encoding="utf-8")
     assert secret_goal not in raw
     rec = json.loads(raw.strip().splitlines()[-1])
-    assert rec["schema_version"] == 3
+    assert rec["schema_version"] == 4
     acted_step = next(s for s in rec["steps"] if s["kind"] == "click")
     assert acted_step["expect"] == "name_changed"
     assert acted_step["name_before"] == "Turn on now"
@@ -356,7 +356,7 @@ def test_log_schema_v3_and_stats_matrix(tmp_path: Path) -> None:
     rc = main_mod.run_agent_stats(log_path=lp, output_fn=out.append)
     assert rc == 0
     txt = "\n".join(out)
-    assert "By schema: v1=1 | v2=1 | v3=1" in txt
+    assert "By schema: v1=1 | v2=1 | v3=0 | v4=1" in txt
     assert "FALSE-VERIFIED=1 (v3=0)" in txt
     assert "Tier x verdict:" in txt
 

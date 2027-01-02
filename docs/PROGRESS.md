@@ -3,8 +3,8 @@
 ## Status
 - Tool count: 65
 - Declared count: 61
-- Current snapshot ID: 18F
-- Current phase: Prompt 18F (role identity, capability checks, confirmation with state)
+- Current snapshot ID: 18G
+- Current phase: Prompt 18G (real Groq limits 8/90, provider headers, per-model budgets, agent preflight)
 
 ## Prompt Roadmap
 
@@ -76,6 +76,7 @@
 | 18D | Click reply repair, finish evidence, Explorer class policy, agent stats | Done | 2027-01-02 | Added concrete JSON examples (`<= 520` tokens), shape-lenient parser + 2 repair attempts + key/type diagnostics, `finish` `evidence` verification, sequential step numbering, single finish print, `--verbose`, `CabinetWClass`-only Explorer policy (`GetClassNameW` fallback), `--agent-stats`, and 8 tests (`65` tools / `61` declared unchanged) |
 | 18E | Element identity, evidence tiers, safe undo, human verdicts | Done | 2027-01-02 | Added `RuntimeId`/fingerprint element identity (`gui_backend.py`), navigation & new-window detection (`WARNING: this action opened <proc>`), evidence tiers (`state`/`label`/`navigation`/`NOT VERIFIED`), `final`-as-request, grouped observations (`SWITCHES`/`BUTTONS`/`LINKS`/`OTHER`), identity-only safe undo + `Hyperlink` refusal, enriched ASK prompts, `schema_version=2` human verdicts + `--agent-stats` `FALSE-VERIFIED`/`MISSED`, and 6 tests (`65` tools / `61` declared unchanged) |
 | 18F | Role identity, capability checks, confirmation with state | Done | 2027-01-02 | Replaced rect fingerprint with `RoleKey` (type, class, aid, ancestors, sibling ordinal) + `RuntimeId`-first fallback, redefined navigation, printed tier evidence (`verified (label: ...)`, `verified (state: ...)`), added capability checks before ASK, declined-action memory, toggle confirmation with current/expected state, switch alias hints, compact 4-step history + token warning, `schema_version=3` log + `tier x verdict` matrix in `--agent-stats`, and 9 tests (`65` tools / `61` declared unchanged) |
+| 18G | Real Groq limits, provider headers, per-model budgets, agent preflight | Done | 2027-01-02 | Updated Groq defaults to `8/90/7500/190000` (from user console Limits page, `2027-01-02`), added `release()` for unsent calls, 7-header whitelist extraction + clamp-down-only tracking + 429 exhaustion/retry, per-`(provider, model)` buckets + `models`/`model_limits` fallback, `check_agent_preflight()` (`>= 2` calls before GUI backend), `schema_version=4` `model` field + stats split, per-model `ai_usage`, and 7 tests (`65` tools / `61` declared unchanged) |
 
 ## Decisions and Deviations
 - **Git Deferred:** Git is strictly not used until the very end by user decision. Change tracking is enforced via `scripts/snapshot.py`, external manifests, and rolling zip backups.

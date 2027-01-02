@@ -588,6 +588,7 @@ class SystemWindowsAgent(Agent):
                 return Result(ok=False, message="AI quota tracker is unavailable.", tool="ai_usage")
             st = qg.get_status()
             wait_s = int(qg.get_minute_wait_seconds()) if hasattr(qg, "get_minute_wait_seconds") else 0
+            all_models = qg.get_all_model_statuses() if hasattr(qg, "get_all_model_statuses") else [st]
             data = {
                 "calls_minute": int(st["calls_minute"]),
                 "max_calls_minute": int(st["max_calls_minute"]),
@@ -598,14 +599,26 @@ class SystemWindowsAgent(Agent):
                 "tokens_today": int(st["tokens_today"]),
                 "max_tokens_today": int(st["max_tokens_today"]),
                 "minute_wait_seconds": wait_s,
+                "models": all_models,
             }
-            msg = (
-                f"AI usage: {data['calls_minute']}/{data['max_calls_minute']} calls and "
-                f"{data['tokens_minute']}/{data['max_tokens_minute']} tokens in the last minute; "
-                f"{data['calls_today']}/{data['max_calls_today']} calls and "
-                f"{data['tokens_today']}/{data['max_tokens_today']} tokens today; "
-                f"minute window frees in {wait_s}s."
-            )
+            lines: list[str] = []
+            for ms in all_models:
+                m_lbl = str(ms.get("model") or "default")
+                line = (
+                    f"{m_lbl}: {ms['calls_minute']}/{ms['max_calls_minute']} calls and "
+                    f"{ms['tokens_minute']}/{ms['max_tokens_minute']} tokens/min; "
+                    f"{ms['calls_today']}/{ms['max_calls_today']} calls and "
+                    f"{ms['tokens_today']}/{ms['max_tokens_today']} tokens today"
+                )
+                rem_req = ms.get("provider_remaining_requests")
+                if rem_req is not None:
+                    as_of = ms.get("provider_as_of") or "unknown"
+                    rst = ms.get("provider_reset_requests") or "unknown"
+                    line += f" | Groq reports: {rem_req} requests left (as of {as_of}, reset: {rst})"
+                else:
+                    line += " | reset: unknown"
+                lines.append(line)
+            msg = "AI usage (minute window frees in " + f"{wait_s}s):\n" + "\n".join(lines)
             return Result(ok=True, message=msg, data=data, verified=True, tool="ai_usage")
 
         specs.append(

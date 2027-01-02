@@ -38,3 +38,5 @@ This document describes what LOCA sends to the cloud AI provider, when it sends 
 - Run `privacy` in LOCA anytime for the short summary.
 - Run `revoke screen consent` in LOCA anytime to remove your screen-reading consent.
 - Clear learned data with `forget last`, `forget all`, or `forget <exact sentence>`.
+
+- **Rate-Limit Headers (Prompt 18G):** No new user data is sent to the cloud. After each Groq response (success or error), LOCA reads ONLY the 7 whitelisted rate-limit headers (`x-ratelimit-{limit,remaining,reset}-{requests,tokens}`, `retry-after`) in memory as numbers/durations; no other header (such as `Set-Cookie` or `Authorization`) is read, stored, or logged.

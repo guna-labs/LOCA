@@ -2684,3 +2684,29 @@ If any section has no entries, write `- none`. Paths must use forward slashes (`
 
 ### Deleted
 - none
+
+
+## Prompt 18G: Real Groq limits, provider headers, per-model budgets, agent preflight (2027-01-02)
+
+### Created
+- tests/test_prompt_18g.py :: Added 7 tests covering release() on unsent calls & 429 counting once, 7-header whitelist & clamp-down-only tracking, 429 exhaustion & fallback retry, per-model buckets/overrides & fallback disabled, agent preflight before GUI backend & schema_version=4 model stats split, per-model ai_usage output, and 8/90/7500/190000 defaults
+
+### Modified
+- config/settings.example.toml :: Added Groq Free plan limits comment (2027-01-02) and commented-out optional fallback models list
+- data/agent_log.jsonl :: Appended by test_entrypoints main() smoke test (gitignored, not committed)
+- data/gui_log.jsonl :: Appended by test_entrypoints main() --act smoke test (gitignored, not committed)
+- docs/DESIGN.md :: Documented Prompt 18G counting rule, header truth, per-model budgets/fallback, preflight, and schema_version=4
+- docs/PRIVACY.md :: Documented no new data sent and only 7 whitelisted rate-limit headers read in memory
+- docs/PROGRESS.md :: Updated Status snapshot ID to 18G and added Prompt 18G Done row (65 tools / 61 declared unchanged)
+- loca/__main__.py :: Updated run_agent_stats() to separate v1/v2/v3/v4 and split tasks and FALSE-VERIFIED/MISSED by model
+- loca/agents/system_windows.py :: Updated ai_usage tool output to show per-model minute/day usage and optional Groq provider remaining line
+- loca/core/gui_loop.py :: Added check_agent_preflight() before Step 1, select_model() fallback with once-per-switch notice & 429 retry, release() on unsent calls, and schema_version=4 model logging
+- loca/core/llm_client.py :: Added RATE_LIMIT_HEADERS, extract_rate_limit_headers(), _post_endpoint_json_meta(), _send_chat_payload_meta(), and trailing BrainResult fields (rate_limit_headers, http_status, was_sent, model_used)
+- loca/core/quota.py :: Updated default max_calls_per_day to 90, added parse_reset_duration_seconds(), per-(provider, model) buckets, release(), record_provider_headers() (clamp down only + 429 exhaustion), select_model(), check_agent_preflight(), and get_all_model_statuses()
+- loca/utils/config.py :: Updated ProviderConfig max_calls_per_day default to 90, added models/model_limits fields and BrainConfig allow_model_fallback/agent_allow_fallback
+- tests/test_prompt_15b.py :: Updated old max_calls_per_day == 150 assertions to 90
+- tests/test_prompt_18e.py :: Updated schema_version == 3 assertion to 4
+- tests/test_prompt_18f.py :: Updated schema_version == 3 assertion to 4 and v3=1/v4=1 schema line
+
+### Deleted
+- none

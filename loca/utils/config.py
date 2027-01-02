@@ -31,9 +31,17 @@ class ProviderConfig:
     model: str = ""
     base_url: str = "https://api.groq.com/openai/v1"
     max_calls_per_minute: int = 8
-    max_calls_per_day: int = 150
+    max_calls_per_day: int = 90
     max_tokens_per_minute: int = 7500
     max_tokens_per_day: int = 190000
+    models: tuple[str, ...] = ()
+    model_limits: dict[str, dict[str, int]] = None  # type: ignore
+
+    def __post_init__(self):
+        if self.model_limits is None:
+            object.__setattr__(self, "model_limits", {})
+        elif not isinstance(self.model_limits, dict):
+            object.__setattr__(self, "model_limits", dict(self.model_limits))
 
 
 DEFAULT_GROQ_PROVIDER = ProviderConfig()
@@ -186,6 +194,8 @@ class BrainConfig:
     gui_text_input_method: str = "auto"
     tool_shortlist_enabled: bool = True
     tool_shortlist_size: int = 8
+    allow_model_fallback: bool = True
+    agent_allow_fallback: bool = True
 
     def __post_init__(self):
         if self.providers is None:
@@ -633,6 +643,10 @@ def load_config(
         raise ConfigError(
             f"Invalid gui_text_input_method in {toml_file}: '{gui_text_input_method}'. Must be 'auto', 'unicode', or 'vk'."
         )
+    allow_model_fallback = brain_data.get("allow_model_fallback", True)
+    _validate_type(allow_model_fallback, bool, "brain.allow_model_fallback", toml_file)
+    agent_allow_fallback = brain_data.get("agent_allow_fallback", True)
+    _validate_type(agent_allow_fallback, bool, "brain.agent_allow_fallback", toml_file)
     if not isinstance(providers_table, dict):
         raise ConfigError(f"Type error in {toml_file}: section 'brain.providers' must be a table.")
 
@@ -660,7 +674,7 @@ def load_config(
         max_cpm = prov_dict.get("max_calls_per_minute", 8)
         _validate_type(max_cpm, int, f"brain.providers.{prov_name}.max_calls_per_minute", toml_file)
 
-        max_cpd = prov_dict.get("max_calls_per_day", 150)
+        max_cpd = prov_dict.get("max_calls_per_day", 90)
         _validate_type(max_cpd, int, f"brain.providers.{prov_name}.max_calls_per_day", toml_file)
 
         max_tpm = prov_dict.get("max_tokens_per_minute", 7500)
@@ -668,6 +682,25 @@ def load_config(
 
         max_tpd = prov_dict.get("max_tokens_per_day", 190000)
         _validate_type(max_tpd, int, f"brain.providers.{prov_name}.max_tokens_per_day", toml_file)
+
+        raw_models = prov_dict.get("models")
+        models_tuple: tuple[str, ...] = ()
+        if raw_models is not None:
+            if not isinstance(raw_models, list) or not all(isinstance(m, str) for m in raw_models):
+                raise ConfigError(f"brain.providers.{prov_name}.models must be a list of strings in {toml_file}.")
+            models_tuple = tuple(m.strip() for m in raw_models if m.strip())
+
+        raw_mlimits = prov_dict.get("model_limits")
+        model_limits_map: dict[str, dict[str, int]] = {}
+        if isinstance(raw_mlimits, dict):
+            for mname, mdict in raw_mlimits.items():
+                if isinstance(mdict, dict):
+                    clean_m: dict[str, int] = {}
+                    for lk in ("max_calls_per_minute", "max_calls_per_day", "max_tokens_per_minute", "max_tokens_per_day"):
+                        if lk in mdict and isinstance(mdict[lk], int) and not isinstance(mdict[lk], bool):
+                            clean_m[lk] = int(mdict[lk])
+                    if clean_m:
+                        model_limits_map[str(mname).strip()] = clean_m
 
         parsed_providers[prov_name] = ProviderConfig(
             base_url=base_url,
@@ -677,6 +710,8 @@ def load_config(
             max_calls_per_day=max_cpd,
             max_tokens_per_minute=max_tpm,
             max_tokens_per_day=max_tpd,
+            models=models_tuple,
+            model_limits=model_limits_map,
         )
 
     # Validate network section
@@ -816,6 +851,8 @@ def load_config(
             gui_text_input_method=gui_text_input_method,
             tool_shortlist_enabled=tool_shortlist_enabled,
             tool_shortlist_size=tool_shortlist_size,
+            allow_model_fallback=allow_model_fallback,
+            agent_allow_fallback=agent_allow_fallback,
         ),
         network=NetworkConfig(
             offline_ok=offline_ok,

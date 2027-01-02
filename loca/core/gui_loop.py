@@ -42,7 +42,7 @@ DEFAULT_MAX_STEPS = 6
 DEFAULT_MAX_CALLS = 6
 DEFAULT_WALL_SECONDS = 90.0
 DEFAULT_QUOTA_WAIT_SECONDS = 25.0
-AGENT_LOG_SCHEMA_VERSION = 3
+AGENT_LOG_SCHEMA_VERSION = 4
 
 ALLOWED_POSTCONDITIONS: frozenset[str] = frozenset({
     "name_changed",
@@ -565,12 +565,14 @@ def _append_agent_log(
     acted: bool = False,
     verdict: str = "skip",
     opened_processes: Sequence[str] = (),
+    model: str = "",
 ) -> None:
-    """Append schema_version=3 metadata-only JSONL entry (no goal text, no raw replies, no text values)."""
+    """Append schema_version=4 metadata-only JSONL entry (no goal text, no raw replies, no text values)."""
     try:
         entry = {
             "schema_version": AGENT_LOG_SCHEMA_VERSION,
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "model": str(model),
             "goal_length": int(goal_length),
             "acted": bool(acted),
             "status": str(status),
@@ -770,6 +772,8 @@ def run_gui_loop(
     last_effect = ""
     last_tier = ""
     declined_keys: set[tuple[str, str]] = set()
+    active_model = str(getattr(provider, "model", "") or getattr(quota_guard, "primary_model", "") or "")
+    switched_models_printed: set[str] = set()
 
     def _finish(status: str, answer: str, stop_reason: str, tier: str = "", eff: str = "") -> LoopResult:
         if total_tokens > TOKEN_WARNING_THRESHOLD:
@@ -785,6 +789,7 @@ def run_gui_loop(
             tier=tier,
             acted=bool(act),
             opened_processes=opened_processes,
+            model=active_model,
         )
         return LoopResult(
             status=status,
@@ -868,6 +873,15 @@ def run_gui_loop(
                 return idx
         return None
 
+    # 18G Decision 5: Agent preflight BEFORE touching any GUI backend or window
+    allow_fb = bool(getattr(quota_guard, "allow_model_fallback", True)) if quota_guard is not None else True
+    if quota_guard is not None and hasattr(quota_guard, "check_agent_preflight"):
+        pre_ok, pre_msg = quota_guard.check_agent_preflight(min_calls=2, min_tokens=500, allow_fallback=allow_fb)
+        if not pre_ok:
+            msg = pre_msg or "Not enough AI budget for a task: 0 calls left today (reset: unknown)"
+            emit(msg)
+            return _finish("quota", msg, "preflight_quota", last_tier, last_effect)
+
     allowed_wins = _list_allowed_windows()
     selected_win_idx: int | None = None
     include_controls = False
@@ -921,21 +935,89 @@ def run_gui_loop(
             if _stopped():
                 return _finish("stopped", "Stopped by user.", "stopped", last_tier, last_effect)
 
+            chosen_model: str | None = active_model or None
+            if quota_guard is not None and hasattr(quota_guard, "select_model"):
+                sel_m, switched, sel_msg = quota_guard.select_model(est_tokens, allow_fallback=allow_fb)
+                if sel_m is None:
+                    msg = sel_msg or "AI budget used up."
+                    emit(msg)
+                    return _finish("quota", msg, "quota_exhausted", last_tier, last_effect)
+                if switched and sel_m not in switched_models_printed:
+                    primary_lbl = getattr(quota_guard, "primary_model", "primary")
+                    emit(f"using {sel_m} ({primary_lbl} budget used up)")
+                    switched_models_printed.add(sel_m)
+                chosen_model = sel_m
+                active_model = sel_m
+
             if quota_guard is not None and hasattr(quota_guard, "check_and_reserve"):
-                ok_res, res_msg = quota_guard.check_and_reserve(est_tokens)
+                try:
+                    ok_res, res_msg = quota_guard.check_and_reserve(est_tokens, model=chosen_model)
+                except TypeError:
+                    ok_res, res_msg = quota_guard.check_and_reserve(est_tokens)
                 if not ok_res:
                     msg = res_msg or "AI budget used up."
                     emit(msg)
                     return _finish("quota", msg, "quota_exhausted", last_tier, last_effect)
 
             model_calls += 1
-            reply = provider.answer_text(user_prompt, GUI_LOOP_SYSTEM_INSTRUCTION)
+            try:
+                reply = provider.answer_text(user_prompt, GUI_LOOP_SYSTEM_INSTRUCTION, model=chosen_model)
+            except TypeError:
+                reply = provider.answer_text(user_prompt, GUI_LOOP_SYSTEM_INSTRUCTION)
+
+            was_sent = bool(getattr(reply, "was_sent", True))
+            if not was_sent and quota_guard is not None and hasattr(quota_guard, "release"):
+                try:
+                    quota_guard.release(est_tokens, model=chosen_model)
+                except TypeError:
+                    quota_guard.release(est_tokens)
+
+            if quota_guard is not None and hasattr(quota_guard, "record_provider_headers"):
+                rl_hdrs = getattr(reply, "rate_limit_headers", None)
+                http_st = getattr(reply, "http_status", None)
+                if rl_hdrs or http_st is not None:
+                    try:
+                        quota_guard.record_provider_headers(rl_hdrs, http_status=http_st, model=chosen_model)
+                    except Exception:
+                        pass
+
+            # 18G Decision 4: One fallback retry on 429 when fallback is allowed
+            if getattr(reply, "http_status", None) == 429 and allow_fb and quota_guard is not None and hasattr(quota_guard, "select_model"):
+                fb_m, _fb_sw, _fb_msg = quota_guard.select_model(
+                    est_tokens,
+                    allow_fallback=True,
+                    exclude_models=(chosen_model,) if chosen_model else (),
+                )
+                if fb_m is not None:
+                    emit(f"using {fb_m} ({chosen_model or 'primary'} budget used up)")
+                    switched_models_printed.add(fb_m)
+                    chosen_model = fb_m
+                    active_model = fb_m
+                    ok_fb, _msg_fb = quota_guard.check_and_reserve(est_tokens, model=chosen_model)
+                    if ok_fb:
+                        model_calls += 1
+                        try:
+                            reply = provider.answer_text(user_prompt, GUI_LOOP_SYSTEM_INSTRUCTION, model=chosen_model)
+                        except TypeError:
+                            reply = provider.answer_text(user_prompt, GUI_LOOP_SYSTEM_INSTRUCTION)
+                        if not bool(getattr(reply, "was_sent", True)) and hasattr(quota_guard, "release"):
+                            quota_guard.release(est_tokens, model=chosen_model)
+                        rl_hdrs2 = getattr(reply, "rate_limit_headers", None)
+                        http_st2 = getattr(reply, "http_status", None)
+                        if rl_hdrs2 or http_st2 is not None:
+                            quota_guard.record_provider_headers(rl_hdrs2, http_status=http_st2, model=chosen_model)
+
             raw_reply_text = str(getattr(reply, "text", "") or "")
             if verbose:
                 emit(f"[raw reply] {raw_reply_text[:MAX_VERBOSE_REPLY_CHARS]}")
-            tok_used = int(getattr(reply, "tokens_used", 0) or est_tokens)
+            tok_used = int(getattr(reply, "tokens_used", 0) or (est_tokens if was_sent else 0))
             total_tokens += tok_used
-            if quota_guard is not None and hasattr(quota_guard, "record_actual"):
+            if was_sent and quota_guard is not None and hasattr(quota_guard, "record_actual_usage"):
+                try:
+                    quota_guard.record_actual_usage(tok_used, est_tokens, prompt_tokens=int(getattr(reply, "prompt_tokens", 0) or 0), model=chosen_model)
+                except Exception:
+                    pass
+            elif quota_guard is not None and hasattr(quota_guard, "record_actual"):
                 try:
                     quota_guard.record_actual(tok_used, prompt_tokens=int(getattr(reply, "prompt_tokens", 0) or 0))
                 except Exception:

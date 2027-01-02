@@ -1366,6 +1366,8 @@ def run_agent_stats(
     v3_count = 0
     v3_fv = 0
     v3_missed = 0
+    v4_count = 0
+    by_model: dict[str, dict[str, int]] = {}
 
     for r in rows:
         sr = str(r.get("stop_reason") or "unknown")
@@ -1381,6 +1383,7 @@ def run_agent_stats(
         if r.get("acted"):
             acted_cnt += 1
         sv = int(r.get("schema_version", 1) or 1)
+        m_name = str(r.get("model") or "unknown")
         if sv >= 2:
             mc_r = int(r.get("model_calls", 0) or 0)
             tk_r = int(r.get("estimated_tokens", 0) or 0)
@@ -1392,6 +1395,10 @@ def run_agent_stats(
                 v3_count += 1
                 v3_calls += mc_r
                 v3_tokens += tk_r
+            elif sv >= 4:
+                v4_count += 1
+                bm = by_model.setdefault(m_name, {"tasks": 0, "fv": 0, "missed": 0})
+                bm["tasks"] += 1
             t_key = tier_str or "none"
             tier_counts[t_key] = tier_counts.get(t_key, 0) + 1
             raw_vd = r.get("verdict")
@@ -1408,17 +1415,21 @@ def run_agent_stats(
                 false_verified += 1
                 if sv == 3:
                     v3_fv += 1
+                elif sv >= 4:
+                    by_model.setdefault(m_name, {"tasks": 0, "fv": 0, "missed": 0})["fv"] += 1
             if (not is_ver) and vd == "yes":
                 missed += 1
                 if sv == 3:
                     v3_missed += 1
+                elif sv >= 4:
+                    by_model.setdefault(m_name, {"tasks": 0, "fv": 0, "missed": 0})["missed"] += 1
         else:
             v1_count += 1
             unlabelled += 1
 
     n = len(rows)
     emit(f"Agent tasks: {n} | acted={acted_cnt} | verified={verified_cnt} | not_verified={not_verified_cnt} | unlabelled={unlabelled}")
-    emit(f"By schema: v1={v1_count} | v2={v2_count} | v3={v3_count}")
+    emit(f"By schema: v1={v1_count} | v2={v2_count} | v3={v3_count} | v4={v4_count}")
     if v2_count:
         emit(f"v2 mean calls={v2_calls / v2_count:.2f} | v2 mean tokens={v2_tokens / v2_count:.1f}")
     else:
@@ -1431,6 +1442,11 @@ def run_agent_stats(
         f"Verdicts: yes={verdict_counts['yes']} no={verdict_counts['no']} skip={verdict_counts['skip']} "
         f"| FALSE-VERIFIED={false_verified} (v3={v3_fv}) | MISSED={missed} (v3={v3_missed})"
     )
+    if by_model:
+        emit("By model:")
+        for mn in sorted(by_model):
+            bm = by_model[mn]
+            emit(f"  {mn}: tasks={bm['tasks']} FALSE-VERIFIED={bm['fv']} MISSED={bm['missed']}")
     if tier_counts:
         emit("By tier: " + ", ".join(f"{k}={v}" for k, v in sorted(tier_counts.items())))
     if tier_matrix:
